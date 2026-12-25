@@ -47,7 +47,9 @@ export default function NotificationBell() {
   const openNotification = (notification: AppNotification) => {
     void markRead(notification.id);
     setOpen(false);
-    navigate(notification.request_id ? requestLink(notification.request_id) : "/requests");
+    if (notification.request_id) navigate(requestLink(notification.request_id));
+    else if (notification.customer_id) navigate(`/customers/${notification.customer_id}`);
+    else navigate("/requests");
   };
 
   return (
@@ -108,6 +110,17 @@ export default function NotificationBell() {
                       aria-hidden
                     />
                     <span className="min-w-0">
+                      {notification.kind !== "general" && (
+                        <span
+                          className={`mb-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            notification.kind === "health_urgent"
+                              ? "bg-red-600 text-white"
+                              : "bg-red-100 text-red-800"
+                          }`}
+                        >
+                          {notification.kind === "health_urgent" ? "Urgent health alert" : "Health alert"}
+                        </span>
+                      )}
                       <span
                         className={`block text-sm ${
                           notification.read_at ? "text-slate-600" : "font-medium text-slate-900"

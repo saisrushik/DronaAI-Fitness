@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth, type User } from "../context/AuthContext";
 import { api } from "../lib/api";
+import ChangePasswordModal from "./ChangePasswordModal";
 import Modal from "./Modal";
 
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
@@ -98,6 +99,8 @@ export default function AccountPrivacyCard({ user }: { user: User }) {
   const [busy, setBusy] = useState<"export" | "logout" | null>(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const downloadData = async () => {
     setError("");
@@ -135,9 +138,21 @@ export default function AccountPrivacyCard({ user }: { user: User }) {
     <div className="card">
       <h2 className="font-semibold">Your data &amp; sessions</h2>
       <p className="mt-1 text-sm text-slate-600">
-        Download everything we store about you, or sign out of devices you no longer use.
+        Change your password, download everything we store about you, or sign out of devices you no
+        longer use.
       </p>
       <div className="mt-4 flex flex-col gap-2">
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => {
+            setNotice("");
+            setChangingPassword(true);
+          }}
+          disabled={busy !== null}
+        >
+          Change password
+        </button>
         <button type="button" className="btn-secondary" onClick={downloadData} disabled={busy !== null}>
           {busy === "export" ? "Preparing…" : "Download my data"}
         </button>
@@ -157,6 +172,20 @@ export default function AccountPrivacyCard({ user }: { user: User }) {
       </div>
 
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {notice && (
+        <p role="status" className="mt-3 text-sm text-emerald-700">
+          {notice}
+        </p>
+      )}
+      {changingPassword && (
+        <ChangePasswordModal
+          onClose={() => setChangingPassword(false)}
+          onChanged={(message) => {
+            setChangingPassword(false);
+            setNotice(message);
+          }}
+        />
+      )}
       {deleting && <DeleteAccountModal user={user} onClose={() => setDeleting(false)} />}
     </div>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import EditableDietPlan from "./EditableDietPlan";
 import PlanCard, { type Plan, type WorkoutTracking } from "./PlanCard";
+import { MEDICAL_DISCLAIMER } from "../config/brand";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { currentWeek, isoDay, type ProgressLog } from "../lib/progress";
@@ -29,11 +30,7 @@ function ApprovalCard({ plan, onApprove }: { plan: Plan; onApprove: (id: string)
         {new Date(plan.created_at).toLocaleDateString()}
       </p>
 
-      <p className="mt-4 text-xs leading-relaxed text-amber-800">
-        This plan is general fitness and nutrition guidance, not medical advice. Check with a
-        healthcare professional before starting it, especially if you have a medical condition or
-        are recovering from an injury. Stop and seek help if you feel unwell.
-      </p>
+      <p className="mt-4 text-xs leading-relaxed text-amber-800">{MEDICAL_DISCLAIMER}</p>
 
       <button onClick={approve} className="btn-primary mt-4 w-full sm:w-auto" disabled={busy}>
         {busy ? "Approving…" : "I understand — show me the plan"}

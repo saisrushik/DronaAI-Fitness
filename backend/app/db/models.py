@@ -277,7 +277,16 @@ class Notification(Base):
     request_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("customer_requests.id", ondelete="CASCADE")
     )
-    message: Mapped[str] = mapped_column(String(300), nullable=False)
+    # The customer a coach's notification is about. Goes with the customer, because health
+    # alerts contain their personal data.
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
+    # general | health | health_urgent
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="general", server_default="general"
+    )
+    message: Mapped[str] = mapped_column(String(600), nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -305,6 +314,27 @@ class WeeklyReview(Base):
     # open | applied | dismissed | superseded (a newer review replaced it) | none (nothing to do)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class GuardrailEvent(Base):
+    """Audit log of every time a safety rule blocked, changed or warned about advice (FR-7.7)."""
+
+    __tablename__ = "guardrail_events"
+
+    id: Mapped[uuid.UUID] = _pk()
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workout_diet_plans.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(20), nullable=False)  # plan | weekly_review
+    rule: Mapped[str] = mapped_column(String(40), nullable=False)
+    action: Mapped[str] = mapped_column(String(10), nullable=False)  # blocked|adjusted|warned
+    detail: Mapped[str] = mapped_column(String(1000), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -339,6 +369,7 @@ __all__ = [
     "Coach",
     "Customer",
     "CustomerRequest",
+    "GuardrailEvent",
     "Notification",
     "ProgressLog",
     "User",

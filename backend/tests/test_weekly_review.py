@@ -185,3 +185,16 @@ def test_no_recommendation_without_weigh_ins():
     adjustment, reason = recommend_adjustment("lose_fat", None, 100, 0)
     assert adjustment == 0
     assert "weigh-ins" in reason
+
+
+def test_suggestions_always_move_the_target():
+    # Condition declared after -400 had been applied: only the part within safe limits counts.
+    assert recommend_adjustment("lose_fat", -1.4, 100, -400, ["hypertension"])[0] == 200
+    # +500 is more than a bulk may use, so the step starts from the +50 that has an effect.
+    assert recommend_adjustment("aggressive_bulk", 0.8, 100, 500)[0] == -200
+
+
+def test_safe_mode_never_suggests_a_bigger_deficit():
+    adjustment, reason = recommend_adjustment("lose_fat", 0.0, 100, 0, ["hypertension"])
+    assert adjustment == 0
+    assert "safety limit" in reason

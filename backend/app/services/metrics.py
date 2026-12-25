@@ -21,4 +21,5 @@ def metrics_for(customer: Customer | None) -> dict | None:
         hip_cm=customer.hip_cm,
         country=customer.country or "IN",
         adjustment=customer.calorie_adjustment or 0,
+        conditions=customer.medical_conditions or (),
     )

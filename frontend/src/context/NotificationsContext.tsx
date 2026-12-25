@@ -12,6 +12,9 @@ import { useAuth } from "./AuthContext";
 export interface AppNotification {
   id: string;
   request_id: string | null;
+  /** Set on a coach's notifications: the customer it is about. */
+  customer_id: string | null;
+  kind: "general" | "health" | "health_urgent";
   message: string;
   read_at: string | null;
   created_at: string;

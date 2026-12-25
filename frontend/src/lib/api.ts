@@ -19,14 +19,20 @@ export const SESSION_EXPIRED_EVENT = "auth:session-expired";
 // Endpoints whose 401 means "bad credentials" rather than "access token expired".
 const NO_REFRESH = new Set(["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout"]);
 
-let refreshing: Promise<boolean> | null = null;
+type RefreshResult = "renewed" | "expired" | "unavailable";
+
+let refreshing: Promise<RefreshResult> | null = null;
 
 /** Renews the access token. Concurrent callers share one request, since each refresh rotates the token. */
-function refreshSession(): Promise<boolean> {
+function refreshSession(): Promise<RefreshResult> {
   if (!refreshing) {
     refreshing = fetch(`${API_BASE}/api/v1/auth/refresh`, { method: "POST", credentials: "include" })
-      .then((response) => response.ok)
-      .catch(() => false)
+      .then((response): RefreshResult => {
+        if (response.ok) return "renewed";
+        // Only a 401 means the session is over; a 429 or 5xx may work again in a moment.
+        return response.status === 401 ? "expired" : "unavailable";
+      })
+      .catch((): RefreshResult => "unavailable")
       .finally(() => {
         refreshing = null;
       });
@@ -45,9 +51,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   let response = await send();
   if (response.status === 401 && !NO_REFRESH.has(path)) {
-    if (await refreshSession()) {
+    const result = await refreshSession();
+    if (result === "renewed") {
       response = await send();
-    } else {
+    } else if (result === "expired") {
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
   }

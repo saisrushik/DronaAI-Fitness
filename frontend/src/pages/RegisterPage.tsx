@@ -3,9 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { APP_NAME } from "../config/brand";
 import { useAuth, type Role } from "../context/AuthContext";
 import { countries } from "../lib/profileOptions";
-
-const PASSWORD_HINT =
-  "At least 8 characters, with an uppercase letter, a number and a special character.";
+import { PASSWORD_HINT } from "../lib/password";
 
 const roleOptions: { value: Role; title: string; description: string }[] = [
   {

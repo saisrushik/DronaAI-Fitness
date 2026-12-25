@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { SafetyEvent } from "../context/AuthContext";
 
 export interface Macros {
   calories: number;
@@ -31,6 +32,8 @@ export interface WeeklyDietContent {
   days: DietDay[];
   weekly_totals: Macros;
   daily_average: Macros;
+  /** Missing on plans generated before safety checks were recorded. */
+  safety?: SafetyEvent[];
   notes: string;
 }
 

@@ -10,6 +10,7 @@ from app.db.models import (
     BodyMeasurement,
     Coach,
     CustomerRequest,
+    GuardrailEvent,
     Notification,
     ProgressLog,
     User,
@@ -96,6 +97,13 @@ async def build_export(db: AsyncSession, user: User) -> dict:
         .order_by(WeeklyReview.period_start)
     )
     data["weekly_reviews"] = [_row(r) for r in reviews.all()]
+
+    guardrails = await db.scalars(
+        select(GuardrailEvent)
+        .where(GuardrailEvent.customer_id == customer.id)
+        .order_by(GuardrailEvent.created_at)
+    )
+    data["safety_checks"] = [_row(g) for g in guardrails.all()]
 
     requests = await db.scalars(
         select(CustomerRequest)

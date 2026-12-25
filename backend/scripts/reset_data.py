@@ -11,6 +11,7 @@ from app.db.models import (
     Coach,
     Customer,
     CustomerRequest,
+    GuardrailEvent,
     Notification,
     ProgressLog,
     User,
@@ -24,6 +25,7 @@ async def reset() -> None:
     async with AsyncSessionLocal() as db:
         for model in (
             AuthSession,
+            GuardrailEvent,
             WeeklyReview,
             Notification,
             CustomerRequest,

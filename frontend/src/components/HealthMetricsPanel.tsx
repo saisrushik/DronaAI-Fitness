@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { HealthMetrics } from "../context/AuthContext";
 import { labelFor } from "../lib/profileOptions";
 import { formatNumber, formatWeight, toDisplay, unitLabel, useUnitSystem } from "../lib/units";
+import SafetyNotice from "./SafetyNotice";
 
 /** "How this is calculated" (BRD FR-8.1), shown on hover, keyboard focus or tap. */
 function InfoTooltip({ label, text }: { label: string; text: string }) {
@@ -89,6 +90,7 @@ function explanations(metrics: HealthMetrics) {
       (c.coach_adjustment
         ? ` ${signed(c.coach_adjustment)} kcal from your coach's weekly reviews`
         : "") +
+      (c.tdee + c.goal_delta + c.coach_adjustment === c.target ? "" : ", held to safe limits") +
       ` = ${c.target} kcal. It never goes below the ${c.floor} kcal safety floor.`,
     macros:
       `Protein: ${i.protein_per_kg} g per kg × ${i.weight_kg} kg. Fat: ${Math.round(i.fat_share * 100)}% ` +
@@ -183,6 +185,9 @@ export default function HealthMetricsPanel({ metrics }: { metrics: HealthMetrics
             sub={`${macros.carbs_g}g carbs · ${macros.fat_g}g fat`}
             explain={explain.macros}
           />
+        </div>
+        <div className="mt-3">
+          <SafetyNotice events={metrics.safety} />
         </div>
       </section>
 

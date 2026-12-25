@@ -43,7 +43,16 @@ export interface CoachProfile {
   profile_completed: boolean;
 }
 
+/** One safety rule that blocked, changed or warned about advice (BRD FR-7.7). */
+export interface SafetyEvent {
+  rule: string;
+  action: "blocked" | "adjusted" | "warned";
+  detail: string;
+}
+
 export interface HealthMetrics {
+  /** Limits applied to the calorie target. */
+  safety: SafetyEvent[];
   inputs: {
     weight_kg: number;
     height_cm: number;
@@ -123,12 +132,37 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+// The session cookies are httpOnly, so scripts can't see whether anyone is signed in. This only
+// remembers a known sign-out, to avoid asking the API (and logging 401s) on every page load.
+const SIGNED_OUT_KEY = "auth:signed-out";
+
+function rememberSignedOut(signedOut: boolean) {
+  try {
+    if (signedOut) localStorage.setItem(SIGNED_OUT_KEY, "1");
+    else localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Storage can be blocked; the app then just asks the API each time.
+  }
+}
+
+function knownSignedOut(): boolean {
+  try {
+    return localStorage.getItem(SIGNED_OUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   // The session cookie is sent automatically, so just ask the API who we are.
   useEffect(() => {
+    if (knownSignedOut()) {
+      setLoading(false);
+      return;
+    }
     api
       .get<User>("/auth/me")
       .then(setUser)
@@ -138,10 +172,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Signed out elsewhere, revoked, or idle past the refresh window.
   useEffect(() => {
-    const onExpired = () => setUser(null);
+    const onExpired = () => {
+      rememberSignedOut(true);
+      setUser(null);
+    };
     window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   }, []);
+
+  useEffect(() => {
+    if (user) rememberSignedOut(false);
+  }, [user]);
+
+  const signedOut = () => {
+    rememberSignedOut(true);
+    setUser(null);
+  };
 
   const value: AuthContextValue = {
     user,
@@ -157,16 +203,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return me;
     },
     logout: async () => {
-      await api.post("/auth/logout").catch(() => undefined);
-      setUser(null);
+      const ended = await api.post("/auth/logout").then(
+        () => true,
+        () => false,
+      );
+      // If the request failed the session is still live, so the next load must check it.
+      if (ended) signedOut();
+      else setUser(null);
     },
     logoutEverywhere: async () => {
       await api.post("/auth/logout-all");
-      setUser(null);
+      signedOut();
     },
     deleteAccount: async (password) => {
       await api.post("/auth/me/delete", { password });
-      setUser(null);
+      signedOut();
     },
     setUser,
   };

@@ -12,7 +12,7 @@ Commands are written for **Windows PowerShell**. macOS/Linux equivalents are not
 |---|---|---|
 | [Git](https://git-scm.com/downloads) | any | To clone the repo |
 | [Python](https://www.python.org/downloads/) | 3.11+ | Tick **"Add python.exe to PATH"** in the installer |
-| [Node.js](https://nodejs.org/) | 20 LTS+ | Use the **Windows Installer (.msi)** |
+| [Node.js](https://nodejs.org/) | 22+ | Use the **Windows Installer (.msi)** |
 
 > **No admin rights?** The Python and Node installers both offer a per-user install that writes to your profile instead of `Program Files`. Don't tick "Install for all users".
 
@@ -21,7 +21,7 @@ Open a **new** terminal (so PATH updates apply) and check:
 ```powershell
 git --version
 python --version    # 3.11 or higher
-node --version      # v20 or higher
+node --version      # v22 or higher (tested on v26)
 ```
 
 > If `python --version` shows an older version, you have more than one Python installed. Use `py -3.11` in place of `python` throughout this guide.

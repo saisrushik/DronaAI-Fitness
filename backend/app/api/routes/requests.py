@@ -112,6 +112,8 @@ async def _submit(
             Notification(
                 user_id=coach_user_id,
                 request_id=request.id,
+                customer_id=customer.id,
+                kind="health" if request.request_type == "injury" else "general",
                 message=f"{user.full_name} {CREATED[request.request_type]}",
             ),
             Notification(

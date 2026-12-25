@@ -150,6 +150,22 @@ class AccountDelete(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password(cls, value: str) -> str:
+        return validate_password(value)
+
+    @model_validator(mode="after")
+    def check_different(self) -> "PasswordChange":
+        if self.new_password == self.current_password:
+            raise ValueError("Choose a password that's different from your current one")
+        return self
+
+
 # --- Profiles ---
 class Injury(BaseModel):
     """One entry in the customer's injury history (BRD 4.1.6)."""
@@ -532,6 +548,8 @@ class NotificationResponse(BaseModel):
 
     id: uuid.UUID
     request_id: uuid.UUID | None
+    customer_id: uuid.UUID | None
+    kind: str
     message: str
     read_at: datetime | None
     created_at: datetime

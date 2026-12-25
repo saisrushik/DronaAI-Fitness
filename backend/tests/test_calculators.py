@@ -105,6 +105,30 @@ def test_coach_adjustment_shifts_the_target_but_never_below_the_floor():
     assert calculate_targets(*small, adjustment=-500)["target_calories"] == 1200
 
 
+@pytest.mark.parametrize(
+    ("goal", "adjustment", "conditions", "change", "rule"),
+    [
+        # 0.5 kg a week is at most 550 kcal a day over maintenance.
+        ("aggressive_bulk", 500, (), 550, "rate_of_change"),
+        ("lose_fat", -500, (), -900, "large_deficit"),
+        ("lose_fat", 0, ("hypertension",), -300, "safe_mode_calories"),
+        ("lose_fat", -200, ("hypertension",), -300, "rate_of_change"),
+        ("aggressive_bulk", 0, ("asthma",), 250, "safe_mode_calories"),
+        ("lose_fat", 0, ("pregnancy", "asthma"), 0, "safe_mode_calories"),
+    ],
+)
+def test_calorie_safety_limits(goal, adjustment, conditions, change, rule):
+    targets = calculate_targets(
+        85, 180, 32, "male", "moderate", goal, adjustment=adjustment, conditions=conditions
+    )
+    assert targets["target_calories"] - targets["tdee"] == change
+    assert rule in {event["rule"] for event in targets["safety"]}
+
+
+def test_ordinary_targets_trigger_no_safety_rules():
+    assert calculate_targets(85, 180, 32, "male", "moderate", "lose_fat")["safety"] == []
+
+
 def test_goal_shifts_calories_in_the_right_direction():
     args = (85, 180, 32, "male", "moderate")
 

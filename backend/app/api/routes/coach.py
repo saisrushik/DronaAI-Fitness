@@ -23,6 +23,7 @@ from app.schemas.user import (
 )
 from app.services.calculator import calculate_bmi
 from app.services.coaching import end_coaching
+from app.services.guardrails import record_guardrails
 from app.services.metrics import metrics_for
 from app.services.weekly_review import apply_review, ensure_weekly_review
 from app.services.plan_generator import (
@@ -217,6 +218,9 @@ async def apply_weekly_review(
     """FR-5.7: adds the review's recommendation to the customer's calorie target."""
     review, customer = await _my_open_review(db, coach, review_id)
     total = apply_review(review, customer)
+    metrics = metrics_for(customer)
+    if metrics is not None:
+        record_guardrails(db, customer, metrics["safety"], "weekly_review")
     change = review.recommended_adjustment
     db.add(
         Notification(
@@ -274,6 +278,8 @@ async def generate_plan(
         content=content,
     )
     db.add(plan)
+    await db.flush()
+    record_guardrails(db, customer, content["safety"], "plan", plan.id)
     await db.commit()
     await db.refresh(plan)
     return plan

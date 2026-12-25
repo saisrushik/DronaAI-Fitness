@@ -6,6 +6,7 @@ enough check-ins to say something useful. Nothing is scheduled: callers run
 `ensure_weekly_review` whenever the customer logs something or their coach opens them.
 """
 
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
@@ -20,7 +21,14 @@ from app.db.models import (
     WeeklyReview,
     WorkoutDietPlan,
 )
-from app.services.calculator import KCAL_PER_KG, expected_weekly_change_kg
+from app.services.calculator import (
+    KCAL_PER_KG,
+    MAX_GAIN_KG_PER_WEEK,
+    MAX_LOSS_KG_PER_WEEK,
+    calorie_limits,
+    expected_weekly_change_kg,
+    goal_calorie_delta,
+)
 
 REVIEW_DAYS = 7
 MIN_LOGGED_DAYS = 3
@@ -29,9 +37,6 @@ WEIGHT_LOOKBACK_DAYS = 7
 MIN_WEIGHT_SPAN_DAYS = 4
 # Day-to-day water swings make smaller deviations meaningless.
 RATE_TOLERANCE_KG = 0.25
-# BRD 5.4 safety limits on the rate of change.
-MAX_LOSS_KG_PER_WEEK = 1.0
-MAX_GAIN_KG_PER_WEEK = 0.5
 STEP_KCAL = 50
 MAX_STEP_KCAL = 200
 MAX_TOTAL_ADJUSTMENT_KCAL = 500
@@ -54,6 +59,17 @@ def _percent(part: int, whole: int) -> int | None:
 
 def clamp_total(adjustment: int) -> int:
     return max(-MAX_TOTAL_ADJUSTMENT_KCAL, min(MAX_TOTAL_ADJUSTMENT_KCAL, adjustment))
+
+
+def safe_adjustment(goal: str, adjustment: int, conditions: Sequence[str] = ()) -> int:
+    """Holds a running total within its own limit and the calorie limits plans are held to.
+
+    Beyond that the target can't move, so a bigger adjustment would promise something untrue.
+    """
+    max_deficit, max_surplus = calorie_limits(conditions)
+    goal_delta = goal_calorie_delta(goal, conditions)
+    total = clamp_total(adjustment)
+    return max(-max_deficit - goal_delta, min(max_surplus - goal_delta, total))
 
 
 async def supersede_open_reviews(db: AsyncSession, customer: Customer) -> None:
@@ -175,10 +191,14 @@ async def period_stats(db: AsyncSession, customer: Customer, start: date, end: d
 
 
 def recommend_adjustment(
-    goal: str, rate: float | None, meal_adherence: int | None, current_adjustment: int
+    goal: str,
+    rate: float | None,
+    meal_adherence: int | None,
+    current_adjustment: int,
+    conditions: Sequence[str] = (),
 ) -> tuple[int, str]:
     """kcal/day to add (positive) or remove, and the reason in plain words."""
-    expected = expected_weekly_change_kg(goal)
+    expected = expected_weekly_change_kg(goal, conditions)
     if rate is None:
         return 0, (
             "Not enough weigh-ins to judge the calorie target. Log your weight at least twice, "
@@ -216,12 +236,12 @@ def recommend_adjustment(
 
     step = round(raw / STEP_KCAL) * STEP_KCAL
     step = max(-MAX_STEP_KCAL, min(MAX_STEP_KCAL, step))
-    # The running total from all reviews stays within the limit.
-    step = clamp_total(current_adjustment + step) - current_adjustment
-    if step == 0:
+    # Start from the part of the current total that has an effect, as apply_review does.
+    current = safe_adjustment(goal, current_adjustment, conditions)
+    step = safe_adjustment(goal, current + step, conditions) - current
+    if step * raw <= 0:
         return 0, reason + (
-            f" The total adjustment is already at its ±{MAX_TOTAL_ADJUSTMENT_KCAL} kcal limit; "
-            "review the plan together instead."
+            " The calorie target is already at its safety limit; review the plan together instead."
         )
     direction = "Add" if step > 0 else "Remove"
     return step, reason + f" {direction} {abs(step)} kcal a day."
@@ -282,10 +302,15 @@ async def ensure_weekly_review(
         return None
 
     goal = customer.primary_goal or "maintain"
+    conditions = customer.medical_conditions or ()
     adjustment, reason = recommend_adjustment(
-        goal, stats["weekly_change_kg"], stats["meal_adherence"], customer.calorie_adjustment or 0
+        goal,
+        stats["weekly_change_kg"],
+        stats["meal_adherence"],
+        customer.calorie_adjustment or 0,
+        conditions,
     )
-    stats["expected_weekly_change_kg"] = expected_weekly_change_kg(goal)
+    stats["expected_weekly_change_kg"] = expected_weekly_change_kg(goal, conditions)
     stats["goal"] = goal
 
     # Only the newest recommendation can be applied.
@@ -313,6 +338,7 @@ async def ensure_weekly_review(
         db.add(
             Notification(
                 user_id=coach_user_id,
+                customer_id=customer.id,
                 message=f"{customer_name}'s weekly review for {period} is ready.{suggestion}",
             )
         )
@@ -321,8 +347,11 @@ async def ensure_weekly_review(
 
 def apply_review(review: WeeklyReview, customer: Customer) -> int:
     """Adds the recommendation to the customer's calorie target. Returns the new total."""
-    customer.calorie_adjustment = clamp_total(
-        (customer.calorie_adjustment or 0) + review.recommended_adjustment
+    goal = customer.primary_goal or "maintain"
+    conditions = customer.medical_conditions or ()
+    current = safe_adjustment(goal, customer.calorie_adjustment or 0, conditions)
+    customer.calorie_adjustment = safe_adjustment(
+        goal, current + review.recommended_adjustment, conditions
     )
     review.status = "applied"
     review.resolved_at = datetime.now(timezone.utc)

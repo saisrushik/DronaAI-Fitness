@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
+import { MEDICAL_DISCLAIMER } from "../config/brand";
+import type { SafetyEvent } from "../context/AuthContext";
 import { formatDateTime } from "../lib/requests";
+import SafetyNotice from "./SafetyNotice";
 import WeeklyDietPlan, {
   type ManageMeal,
   type MealEditing,
@@ -15,6 +18,8 @@ export interface WorkoutContent {
     exercises: { name: string; sets: number; reps: string }[];
     removed_for_safety: string[];
   }[];
+  /** Missing on plans generated before safety checks were recorded. */
+  safety?: SafetyEvent[];
   notes: string;
 }
 
@@ -197,6 +202,10 @@ export default function PlanCard({
 
       {children}
 
+      <div className="mt-4 empty:hidden">
+        <SafetyNotice events={plan.content.safety} />
+      </div>
+
       <div className="mt-4">
         {isWorkout ? (
           <WorkoutView content={plan.content as WorkoutContent} tracking={workoutTracking} />
@@ -210,6 +219,9 @@ export default function PlanCard({
       </div>
 
       <p className="mt-4 text-sm text-slate-500">{plan.content.notes}</p>
+      <p className="mt-3 border-t border-slate-100 pt-3 text-xs leading-relaxed text-slate-500">
+        {MEDICAL_DISCLAIMER}
+      </p>
     </article>
   );
 }

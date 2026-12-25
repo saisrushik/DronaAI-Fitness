@@ -485,3 +485,124 @@ async def test_unit_preference_is_saved_per_user(client: AsyncClient) -> None:
     assert saved.json()["unit_system"] == "imperial"
     bad = await client.put("/api/v1/auth/me/preferences", json={"unit_system": "stones"})
     assert bad.status_code == 422
+
+
+# --- Password change ---
+
+
+async def test_password_change_signs_out_other_devices(client: AsyncClient) -> None:
+    await register(client, CUSTOMER)
+    other_device = client.cookies.get("fitness_session")
+    client.cookies.clear()
+    await login(client, CUSTOMER["email"])
+
+    url = "/api/v1/auth/me/password"
+    new = "NewPassword456!"
+    wrong = await client.put(url, json={"current_password": "Wrong123!", "new_password": new})
+    assert wrong.status_code == 403
+    for bad in ("short", CUSTOMER["password"]):
+        rejected = await client.put(
+            url, json={"current_password": CUSTOMER["password"], "new_password": bad}
+        )
+        assert rejected.status_code == 422
+
+    changed = await client.put(
+        url, json={"current_password": CUSTOMER["password"], "new_password": new}
+    )
+    assert changed.status_code == 200, changed.text
+    assert (await client.get("/api/v1/auth/me")).status_code == 200
+
+    client.cookies.clear()
+    stale = await client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {other_device}"}
+    )
+    assert stale.status_code == 401
+    old = await client.post(
+        "/api/v1/auth/login", json={"email": CUSTOMER["email"], "password": CUSTOMER["password"]}
+    )
+    assert old.status_code == 401
+    await login(client, CUSTOMER["email"], new)
+
+
+# --- Health alerts and the safety log ---
+
+HEALTH_CHANGE = {
+    **CUSTOMER_PROFILE,
+    "dietary_preferences": ["peanut allergy"],
+    "medical_conditions": ["asthma"],
+    "injuries": [
+        {"body_part": "knee", "severity": "severe", "recovery_status": "active_pain",
+         "date_of_injury": None, "notes": "Twisted on stairs"},
+    ],
+}
+
+
+async def _health_alerts(client: AsyncClient) -> list[dict]:
+    items = (await client.get("/api/v1/notifications")).json()["items"]
+    return [n for n in items if n["kind"] != "general"]
+
+
+async def test_coach_gets_one_urgent_alert_for_a_health_change(client: AsyncClient) -> None:
+    _, customer_id = await _accepted_diet_plan(client)
+    for _ in range(2):  # saving the same details again must not alert twice
+        saved = await client.put("/api/v1/auth/me/customer-profile", json=HEALTH_CHANGE)
+        assert saved.status_code == 200, saved.text
+
+    await _as(client, COACH["email"])
+    alerts = await _health_alerts(client)
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "health_urgent"
+    assert alerts[0]["customer_id"] == customer_id
+    message = alerts[0]["message"]
+    for expected in ("knee (severe, active pain)", "Twisted on stairs", "peanut allergy", "asthma",
+                     "current diet plan includes"):
+        assert expected in message
+
+    # The coach loses the details once the customer leaves.
+    await _as(client, CUSTOMER["email"])
+    assert (await client.post("/api/v1/plans/my-coach/leave")).status_code == 200
+    await _as(client, COACH["email"])
+    assert await _health_alerts(client) == []
+    assert not any("knee" in m for m in await _messages(client))
+
+
+async def test_safety_interventions_are_logged(client: AsyncClient) -> None:
+    _, customer_id = await _accepted_diet_plan(client)
+    await client.put("/api/v1/auth/me/customer-profile", json=HEALTH_CHANGE)
+    await _as(client, COACH["email"])
+    for plan_type in ("workout", "diet"):
+        plan = await client.post(
+            f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": plan_type}
+        )
+        assert plan.status_code == 201, plan.text
+
+    await _as(client, CUSTOMER["email"])
+    logged = (await client.get("/api/v1/auth/me/export")).json()["safety_checks"]
+    assert {"safe_mode_training", "injury_exclusion", "injury_protection", "allergen_filter",
+            "safe_mode_calories"} <= {event["rule"] for event in logged}
+    assert all(event["plan_id"] for event in logged)
+
+
+def test_health_changes_are_described_and_ranked() -> None:
+    from app.services.health_alerts import health_changes
+
+    def state(injuries=(), allergies=(), conditions=()) -> dict:
+        return {"injuries": list(injuries), "dietary_preferences": list(allergies),
+                "medical_conditions": list(conditions)}
+
+    knee = {"body_part": "knee", "severity": "moderate", "recovery_status": "recovering",
+            "date_of_injury": None, "notes": ""}
+    worse = {**knee, "severity": "severe"}
+    healed = {**knee, "recovery_status": "recovered"}
+
+    assert health_changes(state([knee]), state([knee])) == ([], False)
+    assert health_changes(state(allergies=["Soy"]), state(allergies=["soy"])) == ([], False)
+    assert health_changes(state([knee]), state([healed])) == (["injury recovered: knee"], False)
+    assert health_changes(state([knee]), state()) == (["injury removed: knee"], False)
+    assert health_changes(state([knee]), state([worse]))[1] is True
+    # Editing the notes of an injury that is already severe isn't urgent again.
+    assert health_changes(state([worse]), state([{**worse, "notes": "x"}]))[1] is False
+    assert health_changes(state(), state(conditions=["pcos"])) == (
+        ["new medical condition: pcos"], True)
+    assert health_changes(state(), state(allergies=["soy"])) == (
+        ["new allergy or restriction: soy"], False)

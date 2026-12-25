@@ -12,7 +12,7 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 
 ### Authentication
 - Sessions use **httpOnly cookies** that JavaScript can't read: a 15-minute access token and a 30-day refresh token. The refresh token is rotated on every use and only sent to `/auth/*`.
-- Every session is stored server-side, so logout takes effect immediately. **Log out on all devices** ends every session. Changing your email or role signs out your other devices.
+- Every session is stored server-side, so logout takes effect immediately. **Log out on all devices** ends every session. Changing your password, email or role signs out your other devices.
 - Replaying an already-used refresh token is treated as theft and ends that session.
 - Passwords hashed with bcrypt; complexity enforced (8+ chars, uppercase, number, special).
 - Signing up logs you straight in — the app sends no email.
@@ -22,7 +22,9 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 ### Consent & safety
 - **Share codes** — a coach can only add a customer who gives them their code. There is no way to browse or discover other users.
 - **Plan approval** — a coach's plan stays hidden until the customer accepts it, along with a medical disclaimer. The API withholds the plan body, so this isn't just a UI gate.
-- **Medical disclaimer** must be accepted at registration.
+- **Medical disclaimer** must be accepted at registration and is shown on every plan.
+- **Safety rules** — safe mode for medical conditions, limits on how fast weight may change, injury handling by severity and recovery, and strict allergen filtering. Every intervention is logged. Full rules are in [BRD 7.7.1](docs/BUSINESS_REQUIREMENTS.md).
+- **Health alerts** — the coach gets an in-app alert when a customer's injuries, allergies or medical conditions change.
 - **Age limit** of 18–70 enforced at registration (BRD FR-7.6).
 
 ### Your data (GDPR, BRD FR-1.9 / FR-1.10)
@@ -155,7 +157,8 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
 | `customer_requests` | request_type (meal/workout/injury/query), status, description, requested/approved meals (JSONB), coach_note |
-| `notifications` | message, read_at, optional `request_id` |
+| `notifications` | message, kind (general/health/health_urgent), read_at, optional `request_id` and `customer_id` |
+| `guardrail_events` | Safety audit log: source, rule, action (blocked/adjusted/warned), detail, `customer_id`, optional `plan_id` |
 | `weekly_reviews` | period_start/end, stats (JSONB), summary, recommended_adjustment, status (open/applied/dismissed/superseded/none) |
 
 ---
@@ -173,6 +176,7 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | POST | `/auth/logout-all` | Authenticated — ends every session for the account |
 | GET | `/auth/me` | Authenticated |
 | PUT | `/auth/me/account` | Authenticated — name, email, role, gender, date of birth, country |
+| PUT | `/auth/me/password` | Authenticated — needs the current password; signs out other devices |
 | PUT | `/auth/me/preferences` | Authenticated — metric or imperial units |
 | GET | `/auth/me/export` | Authenticated — downloads all of the user's data as JSON |
 | POST | `/auth/me/delete` | Authenticated — password-confirmed permanent deletion |
@@ -251,8 +255,7 @@ Still outstanding, and worth doing before a large launch:
 
 | Area | Outstanding |
 |---|---|
-| Passwords | No password change or reset flow (BRD FR-1.4) |
-| Guardrail audit | Interventions aren't logged (BRD FR-7.7) |
+| Passwords | No reset flow for forgotten passwords (BRD FR-1.4) |
 | Observability | No structured logging or error tracking (Sentry) |
 | Scale | Coach customer lists are unpaginated; revoked/expired `auth_sessions` rows aren't pruned |
 

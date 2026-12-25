@@ -517,6 +517,18 @@ Implemented as follows. The product is coach-led, so the system recommends and t
 | FR-7.6 | System refuses to generate plans for users under 18 or over 70 (MVP). | Must |
 | FR-7.7 | System logs all guardrail interventions for audit. | Must |
 
+#### 7.7.1 Safety Rules as Implemented
+
+| Rule | Behaviour |
+|---|---|
+| Safe mode (FR-7.5) | Applies when any medical condition is declared. Deficit limited to 300 kcal/day (none in pregnancy) and surplus to 250. Workouts get one set fewer, no extra volume for advanced lifters, 10–12 reps instead of heavy low-rep work, and gentler swaps for high-intensity exercises. |
+| Rate of change (5.4) | Targets are held to at most 1 kg/week loss (1100 kcal/day) or 0.5 kg/week gain (550 kcal/day), including coach adjustments. The calorie floor always wins. |
+| Large deficit (5.4) | A deficit over 750 kcal/day shows a "check with a doctor" warning. |
+| Injuries (FR-7.2) | Recovered mild or moderate: nothing excluded, with advice to start light. Recovering, chronic, or recovered from a severe injury: exercises loading the area are excluded. Severe or still painful: excluded, plus one set fewer everywhere and advice to get medical clearance. |
+| Allergens (FR-4.2) | Foods containing a listed allergen are never served, even if that leaves a simpler meal. Restrictions the system doesn't recognise are flagged for the coach. |
+| Health alerts | The coach gets an in-app alert when injuries, allergies or conditions change; new severe injuries and new conditions are marked urgent. |
+| Audit (FR-7.7) | Every intervention is stored in `guardrail_events` and included in the customer's data export. |
+
 ### 7.8 Explainability
 
 | ID | Requirement | Priority |
@@ -602,13 +614,13 @@ As of 2026-11-15. Remaining items are tracked in [leftover_work.md](../leftover_
 
 | Area | Status |
 |---|---|
-| 7.1 Onboarding & profile | **Done:** FR-1.1, 1.3 (access + rotating refresh tokens), 1.5 (step-by-step wizard), 1.6, 1.7, 1.8 (coach told and offered regeneration), 1.9 (JSON export), 1.10 (account deletion). **Not started:** FR-1.4 password reset. **Dropped:** FR-1.2 email verification (the app sends no email). |
+| 7.1 Onboarding & profile | **Done:** FR-1.1, 1.3 (access + rotating refresh tokens), 1.5 (step-by-step wizard), 1.6, 1.7, 1.8 (coach told and offered regeneration), 1.9 (JSON export), 1.10 (account deletion). Signed-in users can also change their password. **Not started:** FR-1.4 password reset. **Dropped:** FR-1.2 email verification (the app sends no email). |
 | 7.2 Calculators | **Done:** FR-2.1 to 2.12, including the dedicated My Stats page (2.11) and metric/imperial units (2.12). |
 | 7.3 Workout plans | **Partly done:** rule-based plans for all 8 goals, filtered by injury (FR-3.1, 3.3, 3.7). Every generated plan is kept (FR-3.10), but edits overwrite a plan in place. Warm-up and cool-down, rest periods, progression, exercise library and extra plan types are open. |
 | 7.4 Diet plans | **Partly done:** weekly plans matching calorie and macro targets, diet type and allergens (FR-4.1, 4.2, 4.5, 4.6, 4.10). Every generated plan is kept (FR-4.12), but meal edits overwrite it in place. Indian regional cuisine and portion units are open. |
 | 7.5 Progress & adaptation | **Done:** FR-5.1, 5.3 to 5.7. **Partly done:** FR-5.2 (planned exercises are ticked off; sets, reps and weights aren't logged). **Not started:** FR-5.8 automatic workout progression, FR-5.9 reminders. |
 | 7.6 AI chat assistant | Not started (UI shell only). |
-| 7.7 Safety | **Done:** FR-7.1, 7.4 (disclaimer accepted at sign-up and again when accepting each plan), 7.6. **Partly done:** FR-7.2 (body-part exclusions, not yet severity-aware), FR-7.3 (disclaimer at sign-up, plan approval, and on plans when conditions are declared). **Not started:** FR-7.5, 7.7. |
+| 7.7 Safety | **Done:** FR-7.1, 7.2 (by body part, severity and recovery status), 7.3 (at sign-up, plan approval and on every plan), 7.4 (accepted at sign-up and again when accepting each plan), 7.5 (safe mode), 7.6, 7.7 (`guardrail_events`). Rules are in 7.7.1. |
 | 7.8 Explainability | **Done:** FR-8.1 ("How this is calculated" on every calculator result). **Partly done:** plan notes explain exclusions and adjustments, but per-exercise and per-meal rationale (FR-8.2 to 8.4) is open. |
 
 ---

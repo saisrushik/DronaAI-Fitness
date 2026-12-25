@@ -1,6 +1,7 @@
 """Deterministic health calculations (BRD section 5). No LLM involved."""
 
 import math
+from collections.abc import Sequence
 
 ACTIVITY_MULTIPLIERS = {
     "sedentary": 1.2,
@@ -43,6 +44,16 @@ GOAL_FAT_SHARE = {"endurance": 0.20}
 MIN_FAT_PER_KG = 0.8
 # Energy in one kilogram of body weight change, the usual rule of thumb.
 KCAL_PER_KG = 7700
+
+# BRD 5.4 safety limits on the rate of change.
+MAX_LOSS_KG_PER_WEEK = 1.0
+MAX_GAIN_KG_PER_WEEK = 0.5
+# Bigger daily deficits than this get a medical warning (BRD 5.4).
+LARGE_DEFICIT_KCAL = 750
+# Safe mode for declared medical conditions (FR-7.5).
+SAFE_MODE_MAX_DEFICIT = 300
+SAFE_MODE_MAX_SURPLUS = 250
+NO_DEFICIT_CONDITIONS = {"pregnancy"}
 
 HEART_RATE_ZONES = [
     ("Zone 1 — Recovery", 0.50, 0.60),
@@ -179,6 +190,28 @@ def heart_rate_zones(age: int) -> dict:
     }
 
 
+def calorie_limits(conditions: Sequence[str] = ()) -> tuple[int, int]:
+    """Largest daily deficit and surplus allowed, tighter when a condition is declared."""
+    if conditions:
+        no_deficit = NO_DEFICIT_CONDITIONS.intersection(conditions)
+        return (0 if no_deficit else SAFE_MODE_MAX_DEFICIT), SAFE_MODE_MAX_SURPLUS
+    return (
+        round(MAX_LOSS_KG_PER_WEEK * KCAL_PER_KG / 7),
+        round(MAX_GAIN_KG_PER_WEEK * KCAL_PER_KG / 7),
+    )
+
+
+def goal_calorie_delta(goal: str, conditions: Sequence[str] = ()) -> int:
+    """The goal's calorie change, held within the limits for the customer's conditions."""
+    max_deficit, max_surplus = calorie_limits(conditions)
+    return max(-max_deficit, min(max_surplus, GOAL_CALORIE_DELTA.get(goal, 0)))
+
+
+def safety_event(rule: str, action: str, detail: str) -> dict:
+    """One guardrail intervention (FR-7.7). `action` is blocked, adjusted or warned."""
+    return {"rule": rule, "action": action, "detail": detail}
+
+
 def calculate_targets(
     weight_kg: float,
     height_cm: float,
@@ -187,16 +220,60 @@ def calculate_targets(
     activity_level: str,
     goal: str,
     adjustment: int = 0,
+    conditions: Sequence[str] = (),
 ) -> dict:
     """Flat calorie/macro targets used by the plan generator.
 
-    `adjustment` is the coach's correction from weekly reviews; the safety floor still wins.
+    `adjustment` is the coach's correction from weekly reviews. Safety limits apply on top of
+    it, and the calorie floor wins over everything. `safety` lists every limit that kicked in.
     """
     bmr = calculate_bmr(weight_kg, height_cm, age, gender)
     tdee = calculate_tdee(bmr, activity_level)
     floor = CALORIE_FLOOR.get(gender, 1300)
-    goal_delta = GOAL_CALORIE_DELTA.get(goal, 0)
-    calories = max(floor, round(tdee + goal_delta + adjustment))
+    max_deficit, max_surplus = calorie_limits(conditions)
+    goal_delta = goal_calorie_delta(goal, conditions)
+
+    safety = []
+    if goal_delta != GOAL_CALORIE_DELTA.get(goal, 0):
+        safety.append(
+            safety_event(
+                "safe_mode_calories",
+                "adjusted",
+                "Safe mode for a declared medical condition: the goal's calorie change is "
+                f"limited to {goal_delta:+d} kcal a day instead of "
+                f"{GOAL_CALORIE_DELTA[goal]:+d}.",
+            )
+        )
+
+    wanted = round(tdee + goal_delta + adjustment)
+    limited = max(tdee - max_deficit, min(tdee + max_surplus, wanted))
+    if limited != wanted:
+        safety.append(
+            safety_event(
+                "rate_of_change",
+                "adjusted",
+                f"Target changed from {wanted} to {limited} kcal to keep weight change at a "
+                "safe pace.",
+            )
+        )
+    calories = max(floor, limited)
+    if calories != limited:
+        safety.append(
+            safety_event(
+                "calorie_floor",
+                "adjusted",
+                f"Target raised from {limited} to the {floor} kcal safety floor.",
+            )
+        )
+    if tdee - calories > LARGE_DEFICIT_KCAL:
+        safety.append(
+            safety_event(
+                "large_deficit",
+                "warned",
+                f"This is a large deficit of {tdee - calories} kcal a day. Check with a doctor "
+                "before following it.",
+            )
+        )
 
     protein_g = round(weight_kg * GOAL_PROTEIN_PER_KG.get(goal, 1.6))
     fat_share = GOAL_FAT_SHARE.get(goal, FAT_CALORIE_SHARE)
@@ -215,12 +292,13 @@ def calculate_targets(
         "goal_delta": goal_delta,
         "adjustment": adjustment,
         "calorie_floor": floor,
+        "safety": safety,
     }
 
 
-def expected_weekly_change_kg(goal: str) -> float:
+def expected_weekly_change_kg(goal: str, conditions: Sequence[str] = ()) -> float:
     """Weight change per week the goal's calorie delta should produce (~7700 kcal per kg)."""
-    return round(GOAL_CALORIE_DELTA.get(goal, 0) * 7 / KCAL_PER_KG, 2)
+    return round(goal_calorie_delta(goal, conditions) * 7 / KCAL_PER_KG, 2)
 
 
 def calculate_metrics(
@@ -236,10 +314,11 @@ def calculate_metrics(
     hip_cm: float | None = None,
     country: str = "IN",
     adjustment: int = 0,
+    conditions: Sequence[str] = (),
 ) -> dict:
     """Everything shown on the health metrics dashboard."""
     targets = calculate_targets(
-        weight_kg, height_cm, age, gender, activity_level, goal, adjustment
+        weight_kg, height_cm, age, gender, activity_level, goal, adjustment, conditions
     )
     bmi = targets["bmi"]
     body_fat = calculate_body_fat(gender, height_cm, waist_cm, neck_cm, hip_cm)
@@ -266,8 +345,9 @@ def calculate_metrics(
             "coach_adjustment": targets["adjustment"],
             "floor": targets["calorie_floor"],
             "target": targets["target_calories"],
-            "expected_weekly_change_kg": expected_weekly_change_kg(goal),
+            "expected_weekly_change_kg": expected_weekly_change_kg(goal, conditions),
         },
+        "safety": targets["safety"],
         "bmi": {
             "value": bmi,
             "who": classify_bmi_who(bmi),

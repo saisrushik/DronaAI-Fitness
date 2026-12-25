@@ -35,6 +35,7 @@ from app.schemas.user import (
     LoginRequest,
     MeResponse,
     MessageResponse,
+    PasswordChange,
     PreferencesUpdate,
     RegisterRequest,
 )
@@ -51,9 +52,10 @@ from app.services.auth_sessions import (
 )
 from app.services.coaching import end_coaching, record_profile_change
 from app.services.data_export import build_export
+from app.services.health_alerts import health_snapshot
 from app.services.measurements import body_values, changed_values, measurement_from
 from app.services.metrics import metrics_for
-from app.services.weekly_review import supersede_open_reviews
+from app.services.weekly_review import safe_adjustment, supersede_open_reviews
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -271,6 +273,24 @@ async def update_preferences(
     return _to_me(await _reload(db, current_user.id))
 
 
+@router.put("/me/password", response_model=MessageResponse)
+@limiter.limit(LOGIN_LIMIT)
+async def change_password(
+    request: Request,
+    payload: PasswordChange,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    """Changes the password and signs out every other device, in case it had leaked."""
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your current password is incorrect")
+
+    current_user.password_hash = hash_password(payload.new_password)
+    await revoke_all(db, current_user.id, keep=request.state.session_id)
+    await db.commit()
+    return MessageResponse(message="Password changed. Your other devices have been signed out.")
+
+
 @router.put("/me/customer-profile", response_model=MeResponse)
 async def update_customer_profile(
     payload: CustomerProfileUpdate,
@@ -285,12 +305,23 @@ async def update_customer_profile(
     values = payload.model_dump(mode="json")
     before_profile = {field: getattr(customer, field) for field in values}
     before = body_values(customer)
+    health_before = health_snapshot(customer)
     for field, value in values.items():
         setattr(customer, field, value)
     customer.profile_completed = True
     # Review adjustments were tuned for the old goal's expected rate, so they no longer apply.
     if not first_time and before_profile["primary_goal"] != customer.primary_goal:
         customer.calorie_adjustment = 0
+        await supersede_open_reviews(db, customer)
+    # Declaring or removing a condition changes how far the target may move.
+    elif not first_time and _blank(before_profile["medical_conditions"]) != _blank(
+        customer.medical_conditions
+    ):
+        customer.calorie_adjustment = safe_adjustment(
+            customer.primary_goal,
+            customer.calorie_adjustment or 0,
+            customer.medical_conditions or (),
+        )
         await supersede_open_reviews(db, customer)
 
     # Edits to measurements on the profile form also count as a new log entry.
@@ -302,7 +333,11 @@ async def update_customer_profile(
         _blank(before_profile[field]) != _blank(value) for field, value in values.items()
     ):
         await record_profile_change(
-            db, customer, current_user.full_name, first_time=first_time
+            db,
+            customer,
+            current_user.full_name,
+            first_time=first_time,
+            health_before=health_before,
         )
 
     await db.commit()
