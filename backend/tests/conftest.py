@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator
 # Tests run against a throwaway SQLite database, never the real one.
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("DATABASE_URL_SYNC", "sqlite:///:memory:")
-os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-tests-only")
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-automated-tests-only")
 
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
