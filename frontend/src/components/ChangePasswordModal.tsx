@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../lib/api";
 import { PASSWORD_HINT } from "../lib/password";
 import Modal from "./Modal";
+import PasswordInput from "./PasswordInput";
 
 interface Props {
   onClose: () => void;
@@ -50,15 +51,13 @@ export default function ChangePasswordModal({ onClose, onChanged }: Props) {
             <label className="label" htmlFor={`password-${key}`}>
               {label}
             </label>
-            <input
+            <PasswordInput
               id={`password-${key}`}
-              type="password"
               required
               maxLength={128}
               autoComplete={autoComplete}
               value={form[key]}
               onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-              className="input"
             />
           </div>
         ))}

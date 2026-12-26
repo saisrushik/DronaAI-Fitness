@@ -4,6 +4,7 @@ import { useAuth, type User } from "../context/AuthContext";
 import { api } from "../lib/api";
 import ChangePasswordModal from "./ChangePasswordModal";
 import Modal from "./Modal";
+import PasswordInput from "./PasswordInput";
 
 const errorText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
@@ -56,14 +57,12 @@ function DeleteAccountModal({ user, onClose }: { user: User; onClose: () => void
           <label className="label" htmlFor="delete-password">
             Password
           </label>
-          <input
+          <PasswordInput
             id="delete-password"
-            type="password"
             required
             autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="input"
           />
         </div>
 

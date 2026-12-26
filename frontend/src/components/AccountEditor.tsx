@@ -3,6 +3,7 @@ import { useAuth, type Role, type User } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { countries } from "../lib/profileOptions";
 import Modal from "./Modal";
+import PasswordInput from "./PasswordInput";
 
 interface Props {
   user: User;
@@ -191,14 +192,12 @@ export default function AccountEditor({ user, onClose }: Props) {
             <label className="label" htmlFor="acc-password">
               Current password
             </label>
-            <input
+            <PasswordInput
               id="acc-password"
-              type="password"
               required
               autoComplete="current-password"
               value={form.current_password}
               onChange={(e) => update("current_password", e.target.value)}
-              className="input"
             />
             <p className="mt-1 text-xs text-slate-500">
               Needed to change your email or role.

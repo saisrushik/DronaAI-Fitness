@@ -6,6 +6,11 @@
   body {
     @apply bg-slate-50 text-slate-800 antialiased;
   }
+
+  /* Edge adds its own show-password button; PasswordInput already provides one. */
+  input[type="password"]::-ms-reveal {
+    display: none;
+  }
 }
 
 @layer components {

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import PasswordInput from "../components/PasswordInput";
 import { APP_NAME } from "../config/brand";
 import { useAuth, type Role } from "../context/AuthContext";
 import { countries } from "../lib/profileOptions";
@@ -209,14 +210,12 @@ export default function RegisterPage() {
               <label className="label" htmlFor="password">
                 Password
               </label>
-              <input
+              <PasswordInput
                 id="password"
-                type="password"
                 required
                 minLength={8}
                 value={form.password}
                 onChange={(e) => update("password", e.target.value)}
-                className="input"
                 placeholder="At least 8 characters"
               />
             </div>
@@ -224,13 +223,11 @@ export default function RegisterPage() {
               <label className="label" htmlFor="confirm">
                 Confirm password
               </label>
-              <input
+              <PasswordInput
                 id="confirm"
-                type="password"
                 required
                 value={form.confirm}
                 onChange={(e) => update("confirm", e.target.value)}
-                className="input"
               />
             </div>
           </div>
