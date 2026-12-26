@@ -1,0 +1,141 @@
+"""Model parameters for the AI layer, read once from `backend/params.yaml`.
+
+That file is the only place these values live: nothing here has a default. Secrets and
+on/off switches are not parameters; they stay in the environment (see `config.py`).
+"""
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+PROVIDER_NAMES = ("sarvam", "groq", "gemini", "openrouter")
+ProviderName = Literal["sarvam", "groq", "gemini", "openrouter"]
+PlanType = Literal["workout", "diet"]
+
+DEFAULT_PARAMS_FILE = Path(__file__).resolve().parents[2] / "params.yaml"
+_PROMPTS_FOLDER = Path(__file__).parent / "prompts"
+
+
+class ParamsError(RuntimeError):
+    """`params.yaml` is missing or wrong. The message says what to fix."""
+
+
+class _Section(BaseModel):
+    # A misspelt name is an error, not a value that is silently ignored.
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProviderParams(_Section):
+    model: str = Field(min_length=1)
+    structured_output: Literal["default", "function_calling", "json_schema", "json_mode"]
+    reasoning: bool | None = None  # OpenRouter only
+
+    @property
+    def structured_method(self) -> str | None:
+        """What LangChain's `with_structured_output` is given; None lets it choose."""
+        return None if self.structured_output == "default" else self.structured_output
+
+
+class LLMParams(_Section):
+    provider_order: list[ProviderName] = Field(min_length=1)
+    temperature: float = Field(ge=0, le=2)
+    max_output_tokens: int = Field(ge=256, le=32768)
+    call_timeout_seconds: float = Field(gt=0, le=300)
+    request_budget_seconds: float = Field(gt=0, le=600)
+    tries_per_provider: int = Field(ge=1, le=4)
+    providers: dict[ProviderName, ProviderParams]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "LLMParams":
+        if len(set(self.provider_order)) != len(self.provider_order):
+            raise ValueError("provider_order lists a provider twice")
+        missing = [name for name in self.provider_order if name not in self.providers]
+        if missing:
+            raise ValueError(f"provider_order names {missing}, which have no entry under providers")
+        if self.request_budget_seconds < self.call_timeout_seconds:
+            raise ValueError("request_budget_seconds must be at least call_timeout_seconds")
+        for name, provider in self.providers.items():
+            if provider.reasoning is not None and name != "openrouter":
+                raise ValueError(f"providers.{name}.reasoning: only openrouter has this setting")
+        return self
+
+
+class CircuitBreakerParams(_Section):
+    failures_before_pause: int = Field(ge=1, le=20)
+    pause_seconds: float = Field(gt=0, le=3600)
+    unusable_pause_seconds: float = Field(gt=0, le=86400)
+
+
+class EmbeddingParams(_Section):
+    model: str = Field(min_length=1)
+    dimensions: int = Field(ge=1, le=3072)
+    batch_size: int = Field(ge=1, le=100)
+
+
+class KnowledgeBaseParams(_Section):
+    version: str = Field(pattern=r"^[a-z0-9]+$")
+    chunk_target_words: int = Field(ge=50, le=2000)
+    chunk_max_words: int = Field(ge=50, le=2000)
+    chunk_min_words: int = Field(ge=1, le=200)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "KnowledgeBaseParams":
+        if not self.chunk_min_words < self.chunk_target_words <= self.chunk_max_words:
+            raise ValueError("expected chunk_min_words < chunk_target_words <= chunk_max_words")
+        return self
+
+
+class RetrievalParams(_Section):
+    top_k: int = Field(ge=1, le=20)
+    max_chunks: int = Field(ge=1, le=30)
+    timeout_seconds: float = Field(gt=0, le=120)
+    max_chunk_chars: int = Field(ge=200, le=8000)
+
+
+class PlanParams(_Section):
+    max_repairs: int = Field(ge=0, le=3)
+    prompt_versions: dict[PlanType, str]
+
+    @model_validator(mode="after")
+    def _prompts_exist(self) -> "PlanParams":
+        for name in ("workout", "diet"):
+            version = self.prompt_versions.get(name)
+            if version is None:
+                raise ValueError(f"prompt_versions.{name} is missing")
+            if not (_PROMPTS_FOLDER / f"{name}_{version}.md").is_file():
+                raise ValueError(f"prompt_versions.{name}: app/ai/prompts/{name}_{version}.md does not exist")
+        return self
+
+
+class Params(_Section):
+    llm: LLMParams
+    circuit_breaker: CircuitBreakerParams
+    embeddings: EmbeddingParams
+    knowledge_base: KnowledgeBaseParams
+    retrieval: RetrievalParams
+    plans: PlanParams
+
+
+def load_params(path: Path | None = None) -> Params:
+    """Reads and checks the parameters file. `AI_PARAMS_FILE` names another file (tests use it)."""
+    path = path or Path(os.environ.get("AI_PARAMS_FILE") or DEFAULT_PARAMS_FILE)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ParamsError(f"The AI parameters file {path} could not be read: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ParamsError(f"{path} is not valid YAML: {exc}") from exc
+    try:
+        return Params.model_validate(data or {})
+    except ValidationError as exc:
+        problems = "\n".join(
+            f"  {'.'.join(str(part) for part in error['loc']) or '(file)'}: {error['msg']}"
+            for error in exc.errors()
+        )
+        raise ParamsError(f"{path} has values that cannot be used:\n{problems}") from exc
+
+
+params = load_params()

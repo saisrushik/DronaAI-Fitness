@@ -34,3 +34,34 @@ services:
         generateValue: true
       - key: BACKEND_CORS_ORIGINS
         sync: false
+      # --- AI layer (see AI_SETUP.md, section 3.3) ---
+      # Every plan is drafted by the AI layer. Model names and other model parameters are in
+      # backend/params.yaml, not here.
+      - key: AI_ENABLED
+        value: "true"
+      - key: KB_REQUIRE_APPROVED
+        value: "true"
+      - key: LANGSMITH_TRACING
+        value: "true"
+      # Set these in the Render dashboard, not here. A provider with no key is skipped.
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_INDEX
+        sync: false
+      - key: KB_ENV
+        sync: false
+      # Use a LangSmith "Tracing Only" key here, never a Personal Access Token.
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
+        sync: false
+      - key: LANGSMITH_ENDPOINT
+        sync: false

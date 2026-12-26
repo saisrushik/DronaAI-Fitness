@@ -69,12 +69,18 @@ async def build_export(db: AsyncSession, user: User) -> dict:
 
     plans = await db.scalars(
         select(WorkoutDietPlan)
-        .where(WorkoutDietPlan.customer_id == customer.id)
+        # Drafts the coach has not sent are not part of the customer's record yet.
+        .where(WorkoutDietPlan.customer_id == customer.id, WorkoutDietPlan.status == "sent")
         .order_by(WorkoutDietPlan.created_at)
     )
     # Same rule as the app: a plan's contents are released only once the customer accepts it.
+    sent_plans = plans.all()
     data["plans"] = [
-        {**_row(p), "content": p.content if p.approved_at else None} for p in plans.all()
+        {
+            **{k: v for k, v in _row(p).items() if k != "generation_meta"},
+            "content": p.content if p.approved_at else None,
+        }
+        for p in sent_plans
     ]
 
     measurements = await db.scalars(
@@ -103,7 +109,11 @@ async def build_export(db: AsyncSession, user: User) -> dict:
         .where(GuardrailEvent.customer_id == customer.id)
         .order_by(GuardrailEvent.created_at)
     )
-    data["safety_checks"] = [_row(g) for g in guardrails.all()]
+    # Checks made on a draft belong to the draft, which the customer never received.
+    sent_plan_ids = {p.id for p in sent_plans}
+    data["safety_checks"] = [
+        _row(g) for g in guardrails.all() if g.plan_id is None or g.plan_id in sent_plan_ids
+    ]
 
     requests = await db.scalars(
         select(CustomerRequest)

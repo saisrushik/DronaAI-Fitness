@@ -1,0 +1,89 @@
+# Model parameters for the AI layer. Change them here and nowhere else.
+#
+# - No secrets in this file. API keys and on/off switches stay in backend/.env
+#   (on Render: the Environment page).
+# - The API reads this file when it starts, so restart it after a change.
+# - A wrong name or value stops the API at start-up with a message saying which line to fix.
+# - Check a change with:  python -m app.ai.check
+
+llm:
+  # Providers are tried in this order. One with no API key is skipped.
+  provider_order: [sarvam, groq, gemini, openrouter]
+
+  # 0 = always the most likely answer, 2 = very varied. Plans need to be consistent.
+  temperature: 0.2
+  max_output_tokens: 4096
+
+  # Seconds one provider call may take, and seconds the whole plan request may take
+  # (the draft, one correction and every fallback provider share this budget).
+  call_timeout_seconds: 40
+  request_budget_seconds: 90
+
+  # Calls to one provider before moving to the next: the first call, plus one retry
+  # (after a network error) or one correction (after a badly formed answer).
+  tries_per_provider: 2
+
+  # structured_output is how the provider is asked for an answer in the plan format:
+  #   default | function_calling | json_schema | json_mode
+  # These were found by testing real plan drafts on 26 December 2026. After changing a
+  # model, run `python -m app.ai.check`; if it fails, try another structured_output value.
+  providers:
+    sarvam:
+      model: sarvam-105b
+      # json_schema makes this model pad its answer with blank space until it runs out of tokens.
+      structured_output: function_calling
+    groq:
+      model: openai/gpt-oss-120b
+      # This model answers in JSON without calling the tool, so function_calling is refused.
+      structured_output: json_schema
+    gemini:
+      model: gemini-3.5-flash-lite
+      structured_output: default
+    openrouter:
+      model: nvidia/nemotron-3.5-super-vl:free
+      structured_output: json_schema
+      # OpenRouter only. Free models are slow; "thinking" would push a draft past the timeout.
+      reasoning: false
+
+# A provider that keeps failing is skipped for a while instead of being tried on every request.
+circuit_breaker:
+  failures_before_pause: 3
+  pause_seconds: 60
+  # For a provider that cannot work until someone fixes it (wrong key, no credits).
+  unusable_pause_seconds: 600
+
+# After changing anything under `embeddings` or `knowledge_base`, the stored vectors no longer
+# match: raise knowledge_base.version and run `python -m app.rag.ingest` again.
+embeddings:
+  model: gemini-embedding-2
+  # Must equal the dimension of the Pinecone index.
+  dimensions: 768
+  # Texts sent to Google in one embedding call.
+  batch_size: 20
+
+knowledge_base:
+  # Part of the Pinecone namespace: "{KB_ENV}-{handbook}-{version}", for example dev-workout-v1.
+  version: v1
+  # A handbook section longer than chunk_max_words is split into parts of about
+  # chunk_target_words. A section shorter than chunk_min_words is not stored.
+  chunk_target_words: 320
+  chunk_max_words: 420
+  chunk_min_words: 12
+
+retrieval:
+  # Handbook sections fetched for each search query, and the most that reach one prompt.
+  top_k: 3
+  max_chunks: 10
+  # Seconds the handbook search may take before the plan is drafted without it.
+  timeout_seconds: 15
+  # Characters of each handbook section that are put into the prompt.
+  max_chunk_chars: 1200
+
+plans:
+  # Corrections requested when a draft breaks a rule, before the rule-based plan is used instead.
+  max_repairs: 1
+  # Which prompt file is used: app/ai/prompts/{name}_{version}.md. A released prompt is never
+  # edited; add a new file (workout_v2.md) and change the version here.
+  prompt_versions:
+    workout: v1
+    diet: v1

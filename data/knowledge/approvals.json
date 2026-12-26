@@ -1,0 +1,142 @@
+{
+  "diet/01-energy-balance-and-safe-rates.md": {
+    "sha256": "b429bdf4e6c2d772ec64d5db5f824c90b516442e67c361def09679e3d020ade3",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/02-protein-carbohydrate-fat-fibre.md": {
+    "sha256": "17b27fe0e9be8778b44f98710705e842cc0cd3b2d2f4486cd532b3ac9bbf2d13",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/03-vitamins-minerals-hydration.md": {
+    "sha256": "a4f6043ca2a90fceed4462d0ad12c1a95fd9462a702caa0b46eddbb0856630fd",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/04-meal-structure-timing-portions.md": {
+    "sha256": "3f41c0c29edff795beba4125cfd13a0ae120c3f3ac1a58cf904e8050f6631c9b",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/05-eating-for-fat-loss-bulking-maintenance.md": {
+    "sha256": "091965e0b3261b935b2ab72ad02b7703c891659cb6752839914e677bebc4aa65",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/06-eating-for-recomp-fitness-endurance-strength.md": {
+    "sha256": "fab267b59894cced340d3b0449eabdd45c947bd89ac18c6a0f4678013a46ce4b",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/07-diet-types.md": {
+    "sha256": "7ef1a6b32fd67c89906d5eb1496421128ea13d4622dedb633b99e510664cc79d",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/08-budget-fasting-eating-out.md": {
+    "sha256": "956c6d5e21e2a0f54c538ad687d01b15bfe1d5f97714ef5fe9a81b42b442d990",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/09-regional-indian-eating-patterns.md": {
+    "sha256": "20120a62fee3200b2b8be28d5ca29d72023ac005f9ac96578248c2efae19fea9",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/10-food-library.md": {
+    "sha256": "02e99482158b71d5d60327a898445f5845ac99561b83a9c2a3d68d2f1a507ce9",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/11-meal-library.md": {
+    "sha256": "998c9d21823bcb1278ef3bd6a45808eb97c84cfef9496a78b7622cb5c8aa31e2",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/12-allergies-and-intolerances.md": {
+    "sha256": "48f4ac4d6cc49bcabc0d7e2e16c9346b2f1d577864e533db721c8233b69c5cbb",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/13-medical-conditions-and-nutrition.md": {
+    "sha256": "9e54a4de50fccbee5ad63cf9141a7575e1ca773c362e9bd79851fc04b8297e08",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "diet/14-adherence-and-troubleshooting.md": {
+    "sha256": "b1a607db63b2685306bb72c88e9b16845e8d9789a5ec7f68fe71594a15542f70",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:10:24+00:00"
+  },
+  "workout/01-training-principles.md": {
+    "sha256": "420fbef016431b7a78cd01bf6571dccc9914bd4e795b6aecbd2a73a0fb781ae3",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/02-assessing-the-person.md": {
+    "sha256": "311b54d81319a39dcc359eef104f9dda65a9947839be8a114d98db7cc3206f19",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/03-programming-fat-loss-bulking-maintenance.md": {
+    "sha256": "29c2f2af2814104dad652754603e1affb498b9b0c556e52f643a5876b8cf5d15",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/04-programming-recomp-fitness-endurance-strength.md": {
+    "sha256": "d30b430dd4713b04a8b9795204a7dbd8bd3bda686fe18d77b9cff12a4138f74b",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/05-weekly-splits.md": {
+    "sha256": "b41765e53444d37b76f9b60e8a4b843252fba851a93f7baeda4075a2f17a0955",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/06-warm-up-cool-down-mobility.md": {
+    "sha256": "f29c5afc549be58982443d2d8ddfa83e95aba49669ac1fc3878b352bd85775f5",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/07-sets-reps-rest-progression.md": {
+    "sha256": "4662db782ca46a0cf48563dcc70860f1477df4ee3a93f9fd87f063713bff8b48",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/08-cardio-conditioning-steps.md": {
+    "sha256": "c41754b1431f6dae9b8bb0e08040ccff8c5e32f6fffffae58ea1ef2a929d580f",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/09-exercise-library-lower-body-core.md": {
+    "sha256": "112d42ef70826611989b5875caf5604d2d500fa408aaa3a21c98cf5545c161cd",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/10-exercise-library-upper-body.md": {
+    "sha256": "a46b47dcd8edd5af25456168b6de959c14fc995b1a773918f9ffadb41086b924",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/11-exercise-library-cardio-conditioning-mobility.md": {
+    "sha256": "1506f9489c185d662908846c5132b234180421a4d0039ba09cec6dcfa3842d1f",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/12-training-around-injuries.md": {
+    "sha256": "40e43f28395d10d7a976b5b3e664c55eea17cd3265b99d1e83e7d540123a56d5",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/13-medical-conditions-and-special-groups.md": {
+    "sha256": "111c98640b8957c6d0f90395412b2c6d42c157430865d44678d72d8300fee99c",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  },
+  "workout/14-recovery-sleep-stress.md": {
+    "sha256": "71f84545c2439466aef29fcb7e31388b8bcfbc434ccf5c3e58bc0ffaeae710c7",
+    "approved_by": "sai srushik",
+    "approved_at": "2026-12-26T06:09:55+00:00"
+  }
+}

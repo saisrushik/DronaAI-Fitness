@@ -162,7 +162,7 @@ async def create_meal_request(
 ) -> CustomerRequestResponse:
     """Customers name foods only; the coach sets portions and nutrition when approving."""
     plan = await db.get(WorkoutDietPlan, payload.plan_id)
-    if plan is None or plan.customer_id != customer.id:
+    if plan is None or plan.customer_id != customer.id or plan.status != "sent":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Plan not found")
     if plan.plan_type != "diet":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only diet plans can be edited")

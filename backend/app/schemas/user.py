@@ -31,6 +31,8 @@ Goal = Literal[
 ]
 DietType = Literal["vegetarian", "non_vegetarian", "eggetarian", "vegan"]
 PlanType = Literal["workout", "diet"]
+PlanStatus = Literal["draft", "sent", "discarded"]
+PlanGenerator = Literal["rules", "ai"]
 BudgetLevel = Literal["low", "medium", "high"]
 StressLevel = Literal["low", "medium", "high"]
 TrainingExperience = Literal["beginner", "intermediate", "advanced"]
@@ -439,6 +441,12 @@ class PlanResponse(BaseModel):
     content: dict | None
     approved_at: datetime | None
     created_at: datetime
+    # When the coach sent it to the customer; the newest of these is the current plan.
+    sent_at: datetime | None = None
+    status: PlanStatus = "sent"
+    generator: PlanGenerator = "rules"
+    # Coach-only: how an AI draft was produced. Never sent to customers.
+    generation_meta: dict | None = None
 
 
 class GeneratePlanRequest(BaseModel):

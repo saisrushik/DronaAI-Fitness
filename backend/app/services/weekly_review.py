@@ -102,7 +102,7 @@ async def _planned_weekdays(db: AsyncSession, customer: Customer) -> set[str] | 
             WorkoutDietPlan.plan_type == "workout",
             WorkoutDietPlan.approved_at.is_not(None),
         )
-        .order_by(WorkoutDietPlan.created_at.desc())
+        .order_by(WorkoutDietPlan.newest_first())
         .limit(1)
     )
     if plan is None:

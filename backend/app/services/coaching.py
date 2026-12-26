@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Coach, Customer, CustomerRequest, Notification
+from app.db.models import Coach, Customer, CustomerRequest, Notification, WorkoutDietPlan
 from app.services.health_alerts import health_alert
 
 
@@ -30,6 +30,17 @@ async def end_coaching(
         request.status = "rejected"
         request.coach_note = note
         request.resolved_at = now
+
+    # Unsent drafts were this coach's work in progress; no one else may send or see them.
+    await db.execute(
+        update(WorkoutDietPlan)
+        .where(
+            WorkoutDietPlan.customer_id == customer.id,
+            WorkoutDietPlan.coach_id == coach_id,
+            WorkoutDietPlan.status == "draft",
+        )
+        .values(status="discarded")
+    )
 
     # The coach loses access to health data, so it can't stay readable in their old alerts.
     coach_user_id = await db.scalar(select(Coach.user_id).where(Coach.id == coach_id))

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import CoachMealEditor from "../components/CoachMealEditor";
 import HealthMetricsPanel from "../components/HealthMetricsPanel";
 import PlanCard, { type Plan } from "../components/PlanCard";
+import PreviousPlans, { splitPlans } from "../components/PreviousPlans";
 import type { DietSession } from "../components/WeeklyDietPlan";
 import WeeklyReviewList, { type WeeklyReview } from "../components/WeeklyReviewList";
 import type { HealthMetrics } from "../context/AuthContext";
@@ -19,6 +20,7 @@ interface CustomerDetail extends CustomerSummary {
 }
 
 type PlanType = "workout" | "diet";
+const PLAN_TYPES: PlanType[] = ["workout", "diet"];
 
 const time = (iso: string) => new Date(iso).getTime();
 
@@ -62,7 +64,8 @@ export default function CustomerDetailPage() {
   const system = useUnitSystem();
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
   const [error, setError] = useState("");
-  const [generating, setGenerating] = useState<"workout" | "diet" | null>(null);
+  const [generating, setGenerating] = useState<PlanType | null>(null);
+  const [draftBusy, setDraftBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [reviewBusy, setReviewBusy] = useState<string | null>(null);
   const [editingMeal, setEditingMeal] = useState<{
@@ -81,6 +84,7 @@ export default function CustomerDetailPage() {
     void load();
   }, [customerId]);
 
+  /** Every plan is drafted by the AI layer and saved as a draft for the coach to review. */
   const generate = async (planType: PlanType) => {
     setError("");
     setGenerating(planType);
@@ -91,6 +95,23 @@ export default function CustomerDetailPage() {
       setError(err instanceof Error ? err.message : "Could not generate plan");
     } finally {
       setGenerating(null);
+    }
+  };
+
+  /** A draft reaches the customer only when the coach sends it. */
+  const actOnDraft = async (plan: Plan, action: "send" | "discard") => {
+    if (action === "discard" && !window.confirm("Discard this draft? The customer never saw it.")) {
+      return;
+    }
+    setError("");
+    setDraftBusy(plan.id);
+    try {
+      await api.post(`/coach/plans/${plan.id}/${action}`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update the draft");
+    } finally {
+      setDraftBusy(null);
     }
   };
 
@@ -129,6 +150,48 @@ export default function CustomerDetailPage() {
     }
   };
 
+  const renderPlan = (plan: Plan) => (
+    <PlanCard
+      key={plan.id}
+      plan={plan}
+      headerAction={
+        plan.status === "draft" && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => actOnDraft(plan, "send")}
+              disabled={draftBusy !== null}
+            >
+              {draftBusy === plan.id ? "Working…" : "Approve and send"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => actOnDraft(plan, "discard")}
+              disabled={draftBusy !== null}
+            >
+              Discard
+            </button>
+          </div>
+        )
+      }
+      onManageMeal={
+        plan.plan_type === "diet"
+          ? (day, session) => setEditingMeal({ plan, day, session })
+          : undefined
+      }
+    >
+      {plan.status === "draft" && (
+        <p className="mt-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-900">
+          Only you can see this draft. Review every day and meal, edit what you need, then choose{" "}
+          <span className="font-semibold">Approve and send</span>. The customer sees nothing
+          until you do.
+        </p>
+      )}
+    </PlanCard>
+  );
+
   return (
     <div className="space-y-6">
       <Link to="/customers" className="btn-secondary">
@@ -144,20 +207,17 @@ export default function CustomerDetailPage() {
           <p className="mt-1 break-all text-slate-600">{customer.email}</p>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-          <button
-            onClick={() => generate("workout")}
-            className="btn-primary"
-            disabled={!customer.profile_completed || generating !== null}
-          >
-            {generating === "workout" ? "Generating…" : "Generate workout plan"}
-          </button>
-          <button
-            onClick={() => generate("diet")}
-            className="btn-secondary"
-            disabled={!customer.profile_completed || generating !== null}
-          >
-            {generating === "diet" ? "Generating…" : "Generate diet plan"}
-          </button>
+          {PLAN_TYPES.map((type) => (
+            <button
+              key={type}
+              onClick={() => generate(type)}
+              className={type === "workout" ? "btn-primary" : "btn-secondary"}
+              disabled={!customer.profile_completed || generating !== null}
+              title="Drafts a plan with AI. Only you see it until you review and send it."
+            >
+              {generating === type ? "Generating…" : `Generate ${type} plan`}
+            </button>
+          ))}
           <button
             onClick={remove}
             className="btn border border-red-200 bg-white text-red-600 hover:bg-red-50"
@@ -317,17 +377,19 @@ export default function CustomerDetailPage() {
             No plans yet. Use the buttons above to generate one.
           </p>
         ) : (
-          customer.plans.map((plan) => (
-            <PlanCard
-              key={plan.id}
-              plan={plan}
-              onManageMeal={
-                plan.plan_type === "diet"
-                  ? (day, session) => setEditingMeal({ plan, day, session })
-                  : undefined
-              }
-            />
-          ))
+          PLAN_TYPES.map((type) => {
+            const { current, previous } = splitPlans(
+              customer.plans.filter((plan) => plan.plan_type === type),
+            );
+            return (
+              <div key={type} className="space-y-4 empty:hidden">
+                {current.map(renderPlan)}
+                <PreviousPlans planType={type} count={previous.length}>
+                  {previous.map(renderPlan)}
+                </PreviousPlans>
+              </div>
+            );
+          })
         )}
       </section>
 

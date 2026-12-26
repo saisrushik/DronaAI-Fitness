@@ -1,10 +1,28 @@
 import os
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 # Tests run against a throwaway SQLite database, never the real one.
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("DATABASE_URL_SYNC", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-automated-tests-only")
+# Tests never reach a real AI provider, vector database or tracing service, whatever is in .env.
+for _name in (
+    "SARVAM_API_KEY",
+    "GROQ_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "PINECONE_API_KEY",
+    "LANGSMITH_API_KEY",
+    "MLFLOW_TRACKING_URI",
+):
+    os.environ[_name] = ""
+# Plans are only generated through the AI layer. With no provider keys, every draft is the
+# rule-based fallback, which is what tests that are not about the AI itself work with.
+os.environ["AI_ENABLED"] = "true"
+# Tests use their own fixed model parameters, so editing backend/params.yaml never breaks them.
+os.environ["AI_PARAMS_FILE"] = str(Path(__file__).parent / "params.test.yaml")
+os.environ["LANGSMITH_TRACING"] = "false"
 
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -91,6 +109,17 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
 async def register(client: AsyncClient, payload: dict) -> None:
     response = await client.post("/api/v1/auth/register", json=payload)
     assert response.status_code == 201, response.text
+
+
+async def sent_plan(client: AsyncClient, customer_id: str, plan_type: str) -> dict:
+    """As the logged-in coach: generates a plan and sends it to the customer."""
+    draft = await client.post(
+        f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": plan_type}
+    )
+    assert draft.status_code == 201, draft.text
+    sent = await client.post(f"/api/v1/coach/plans/{draft.json()['id']}/send")
+    assert sent.status_code == 200, sent.text
+    return sent.json()
 
 
 async def login(client: AsyncClient, email: str, password: str = "Password123!") -> dict:

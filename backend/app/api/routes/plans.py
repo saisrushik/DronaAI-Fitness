@@ -26,6 +26,8 @@ def _visible(plan: WorkoutDietPlan) -> PlanResponse:
         content=plan.content if plan.approved_at else None,
         approved_at=plan.approved_at,
         created_at=plan.created_at,
+        status=plan.status,
+        generator=plan.generator,
     )
 
 
@@ -35,8 +37,9 @@ async def my_plans(
 ) -> list[PlanResponse]:
     result = await db.execute(
         select(WorkoutDietPlan)
-        .where(WorkoutDietPlan.customer_id == customer.id)
-        .order_by(WorkoutDietPlan.created_at.desc())
+        # A draft stays with the coach until they review and send it.
+        .where(WorkoutDietPlan.customer_id == customer.id, WorkoutDietPlan.status == "sent")
+        .order_by(WorkoutDietPlan.newest_first())
     )
     return [_visible(plan) for plan in result.scalars().all()]
 
@@ -48,7 +51,7 @@ async def approve_plan(
     db: AsyncSession = Depends(get_db),
 ) -> PlanResponse:
     plan = await db.get(WorkoutDietPlan, plan_id)
-    if plan is None or plan.customer_id != customer.id:
+    if plan is None or plan.customer_id != customer.id or plan.status != "sent":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Plan not found")
 
     if plan.approved_at is None:

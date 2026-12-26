@@ -1,0 +1,6 @@
+# Only needed on a developer's computer: MLflow tracking and the handbook PDF builder.
+# The deployed API does not install these.
+-r requirements.txt
+
+mlflow==3.19.0
+reportlab==5.2.0

@@ -1,7 +1,7 @@
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register
+from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register, sent_plan
 
 pytestmark = pytest.mark.asyncio
 
@@ -73,11 +73,7 @@ async def test_plan_content_withheld_until_customer_approves(client: AsyncClient
     await login(client, COACH["email"])
     linked = await client.post("/api/v1/coach/customers/link", json={"share_code": share_code})
     customer_id = linked.json()["id"]
-    created = await client.post(
-        f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": "diet"}
-    )
-    assert created.status_code == 201
-    plan_id = created.json()["id"]
+    plan_id = (await sent_plan(client, customer_id, "diet"))["id"]
 
     await client.post("/api/v1/auth/logout")
     await login(client, CUSTOMER["email"])

@@ -1,13 +1,15 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.ai.config import ai_settings
+from app.ai.service import ai_unavailable_reason, generate_ai_plan
 from app.api.deps import get_current_coach, get_current_user
-from app.core.rate_limit import LOGIN_LIMIT, limiter
+from app.core.rate_limit import AI_PLAN_LIMIT, LOGIN_LIMIT, limiter
 from app.core.security import generate_share_code
 from app.db.models import Coach, Customer, Notification, User, WeeklyReview, WorkoutDietPlan
 from app.db.session import get_db
@@ -29,9 +31,9 @@ from app.services.weekly_review import apply_review, ensure_weekly_review
 from app.services.plan_generator import (
     apply_meal_changes,
     find_meal,
-    generate_diet_plan,
-    generate_workout_plan,
     remove_meal,
+    unsafe_exercises,
+    unsafe_foods,
 )
 
 router = APIRouter(prefix="/coach", tags=["coach"])
@@ -43,6 +45,11 @@ _CUSTOMER_LOADS = (
     selectinload(Customer.plans),
     selectinload(Customer.requests),
 )
+
+
+def _kept(plans: list[WorkoutDietPlan]) -> list[WorkoutDietPlan]:
+    """Plans the coach still works with: drafts and sent plans, not discarded drafts."""
+    return [p for p in plans if p.status != "discarded"]
 
 
 def _summary(customer: Customer) -> CustomerSummary:
@@ -79,8 +86,8 @@ def _summary(customer: Customer) -> CustomerSummary:
         profile_updated_at=customer.profile_updated_at,
         calorie_adjustment=customer.calorie_adjustment or 0,
         bmi=bmi,
-        workout_plan_count=sum(1 for p in customer.plans if p.plan_type == "workout"),
-        diet_plan_count=sum(1 for p in customer.plans if p.plan_type == "diet"),
+        workout_plan_count=sum(1 for p in _kept(customer.plans) if p.plan_type == "workout"),
+        diet_plan_count=sum(1 for p in _kept(customer.plans) if p.plan_type == "diet"),
         pending_requests=sum(1 for r in customer.requests if r.status == "pending"),
     )
 
@@ -189,7 +196,7 @@ async def get_customer(
     return CustomerDetail(
         **_summary(customer).model_dump(),
         metrics=metrics_for(customer),
-        plans=sorted(customer.plans, key=lambda p: p.created_at, reverse=True),
+        plans=sorted(_kept(customer.plans), key=lambda p: p.created_at, reverse=True),
         reviews=[WeeklyReviewResponse.model_validate(r) for r in reviews.all()],
     )
 
@@ -249,13 +256,38 @@ async def dismiss_weekly_review(
     return review
 
 
+async def _check_ai_allowed(db: AsyncSession, coach: Coach) -> None:
+    reason = ai_unavailable_reason(coach)
+    if reason:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, reason)
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    used = await db.scalar(
+        select(func.count())
+        .select_from(WorkoutDietPlan)
+        .where(
+            WorkoutDietPlan.coach_id == coach.id,
+            WorkoutDietPlan.generation_meta.is_not(None),
+            WorkoutDietPlan.created_at >= since,
+        )
+    )
+    if (used or 0) >= ai_settings.AI_DAILY_LIMIT_PER_COACH:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "You have reached today's limit for new plans. Try again tomorrow.",
+        )
+
+
 @router.post("/customers/{customer_id}/plans", response_model=PlanResponse, status_code=201)
+@limiter.limit(AI_PLAN_LIMIT)
 async def generate_plan(
+    request: Request,
     customer_id: uuid.UUID,
     payload: GeneratePlanRequest,
     coach: Coach = Depends(get_current_coach),
     db: AsyncSession = Depends(get_db),
 ) -> WorkoutDietPlan:
+    """Drafts a plan with the AI layer. It is saved as a draft that only the coach can see
+    until they review and send it."""
     customer = await _load_my_customer(db, coach, customer_id)
     if not customer.profile_completed:
         raise HTTPException(
@@ -263,11 +295,15 @@ async def generate_plan(
             "Customer must complete their profile before a plan can be generated",
         )
 
+    await _check_ai_allowed(db, coach)
+    # `generator` is "rules" when the AI draft could not be used and the rule-based plan
+    # was saved in its place. Either way the coach reviews it before the customer sees it.
+    result = await generate_ai_plan(customer, payload.plan_type)
+    content = result.content
+
     if payload.plan_type == "workout":
-        content = generate_workout_plan(customer)
         title = f"{content['days_per_week']}-day workout plan"
     else:
-        content = generate_diet_plan(customer)
         title = f"Weekly diet plan — {content['targets']['target_calories']} kcal/day"
 
     plan = WorkoutDietPlan(
@@ -276,6 +312,9 @@ async def generate_plan(
         plan_type=payload.plan_type,
         title=title,
         content=content,
+        status="draft",
+        generator=result.generator,
+        generation_meta=result.meta,
     )
     db.add(plan)
     await db.flush()
@@ -283,6 +322,68 @@ async def generate_plan(
     await db.commit()
     await db.refresh(plan)
     return plan
+
+
+async def _my_draft(db: AsyncSession, coach: Coach, plan_id: uuid.UUID) -> WorkoutDietPlan:
+    plan = await db.get(WorkoutDietPlan, plan_id)
+    if plan is None or plan.coach_id != coach.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Plan not found")
+    customer = await db.get(Customer, plan.customer_id)
+    if customer is None or customer.coach_id != coach.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This customer is not assigned to you")
+    if plan.status != "draft":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only a draft can be sent or discarded")
+    return plan
+
+
+@router.post("/plans/{plan_id}/send", response_model=PlanResponse)
+async def send_plan(
+    plan_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    coach: Coach = Depends(get_current_coach),
+    db: AsyncSession = Depends(get_db),
+) -> WorkoutDietPlan:
+    """The coach has reviewed the draft: release it to the customer."""
+    plan = await _my_draft(db, coach, plan_id)
+    customer = await db.get(Customer, plan.customer_id)
+    # The customer may have added an injury or allergy since the draft was written.
+    check = unsafe_exercises if plan.plan_type == "workout" else unsafe_foods
+    unsafe = check(plan.content, customer)
+    if unsafe:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This draft no longer fits the customer's health details. It contains: "
+            f"{', '.join(unsafe)}. Discard it and create a new draft.",
+        )
+    plan.status = "sent"
+    plan.sent_at = datetime.now(timezone.utc)
+    plan.generation_meta = {
+        **(plan.generation_meta or {}),
+        "reviewed_by_coach_at": plan.sent_at.isoformat(timespec="seconds"),
+    }
+    db.add(
+        Notification(
+            user_id=customer.user_id,
+            message=f"{user.full_name} sent you a new {plan.plan_type} plan. "
+            "Open it to review and accept it.",
+        )
+    )
+    await db.commit()
+    await db.refresh(plan)
+    return plan
+
+
+@router.post("/plans/{plan_id}/discard", response_model=MessageResponse)
+async def discard_plan(
+    plan_id: uuid.UUID,
+    coach: Coach = Depends(get_current_coach),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    """Hides a draft the coach does not want. The customer never saw it."""
+    plan = await _my_draft(db, coach, plan_id)
+    plan.status = "discarded"
+    await db.commit()
+    return MessageResponse(message="Draft discarded.")
 
 
 async def _my_diet_plan(db: AsyncSession, coach: Coach, plan_id: uuid.UUID) -> WorkoutDietPlan:

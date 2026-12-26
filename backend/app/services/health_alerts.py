@@ -94,8 +94,9 @@ async def _plan_effects(db: AsyncSession, customer: Customer) -> list[str]:
             .where(
                 WorkoutDietPlan.customer_id == customer.id,
                 WorkoutDietPlan.plan_type == plan_type,
+                WorkoutDietPlan.status == "sent",
             )
-            .order_by(WorkoutDietPlan.created_at.desc())
+            .order_by(WorkoutDietPlan.newest_first())
             .limit(1)
         )
         found = check(plan.content, customer) if plan is not None else []

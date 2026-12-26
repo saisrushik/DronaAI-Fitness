@@ -2,7 +2,7 @@
 
 A web application where **coaches** build personalized workout and diet plans for their **customers**, driven by deterministic health calculators.
 
-Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Requirements](docs/BUSINESS_REQUIREMENTS.md) · [AI Layer Roadmap](docs/AI_LAYER_ROADMAP.md)
+Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Requirements](docs/BUSINESS_REQUIREMENTS.md) · [AI Setup](AI_SETUP.md)
 
 **Setting up for the first time? Follow [SETUP.md](SETUP.md).**
 
@@ -21,7 +21,7 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 
 ### Consent & safety
 - **Share codes** — a coach can only add a customer who gives them their code. There is no way to browse or discover other users.
-- **Plan approval** — a coach's plan stays hidden until the customer accepts it, along with a medical disclaimer. The API withholds the plan body, so this isn't just a UI gate.
+- **Plan approval** — a plan the coach has sent stays hidden until the customer accepts it, along with a medical disclaimer. The API withholds the plan body, so this isn't just a UI gate.
 - **Medical disclaimer** must be accepted at registration and is shown on every plan.
 - **Safety rules** — safe mode for medical conditions, limits on how fast weight may change, injury handling by severity and recovery, and strict allergen filtering. Every intervention is logged. Full rules are in [BRD 7.7.1](docs/BUSINESS_REQUIREMENTS.md).
 - **Health alerts** — the coach gets an in-app alert when a customer's injuries, allergies or medical conditions change.
@@ -62,7 +62,9 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 - Reviews customer requests, approves meal swaps (adding nutrition for new foods) and edits meals directly.
 - **Applies or dismisses** weekly-review calorie suggestions. Applying one changes the customer's calorie target straight away.
 - A banner offers **Regenerate** when a plan is older than a profile change or an applied calorie adjustment.
+- **Previous plans** are folded away: coach and customer see the current workout and diet plan, with older ones behind **Show previous workout plans** / **Show previous diet plans**.
 - **Only coaches can generate plans**, and only for customers on their own roster.
+- **Every plan starts as an AI draft:** **Generate workout plan** and **Generate diet plan** ask the AI layer for a draft. Only the coach sees it; they edit it, then choose **Approve and send**, or discard it.
 
 ### Health metrics (all 10 calculators from BRD section 5)
 
@@ -80,7 +82,7 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 | Heart rate zones | Tanaka max HR, 5 zones |
 
 ### Plan generation
-Rule-based for now — the AI agent layer replaces this in a later phase.
+Every plan is drafted by the AI layer (see [AI plan drafts](#ai-plan-drafts)). The rules below still do three jobs: they set the numbers, they decide which exercises and foods the AI may choose from, and they produce the plan that is saved as the draft if the AI cannot produce a valid one. There is no button or API option that asks for a rule-based plan.
 
 **Workout plans** are built from the customer's goal and preferences:
 - Each of the 8 goals has its own sessions and rep range (e.g. strength 3–5 reps, endurance 15–20).
@@ -96,6 +98,20 @@ Rule-based for now — the AI agent layer replaces this in a later phase.
 - Protein, carbs and fat shown **per item, per session, per day and per week**.
 - UI is a nested accordion: click a weekday → see 4 sessions → click a session → see the menu.
 
+### AI plan drafts
+The only way to generate a plan, so plans cannot be generated until the AI layer is set up and `AI_ENABLED=true` (see [AI_SETUP.md](AI_SETUP.md)). The AI chooses and explains; code still decides every number and enforces every safety rule.
+
+- **What the AI does:** picks exercises or meals from a list the app has already filtered for the customer's injuries, conditions, diet type and allergies, and writes a reason for each choice.
+- **What code does:** training days, sets, reps, calorie and macro targets and portion sizes. It rejects any exercise or food that was not on the list, and any text that comments on the customer's body or measurements.
+- **Knowledge handbooks:** two handbooks in [data/knowledge](data/knowledge/README.md) (workout and diet) are split, embedded with Google `gemini-embedding-2` and stored in Pinecone. The matching sections guide each draft and are listed on it. **Only chapters a coach has approved are used.**
+- **LLM gateway:** tries Sarvam, then Groq, then Google Gemini, then OpenRouter. A failing provider is retried once, then skipped and paused.
+- **Always a safe result:** a draft that breaks a rule gets one correction. If it still fails, or no provider answers, the rule-based plan is saved as the draft instead and the coach is told why.
+- **Coach review:** every plan is stored as a draft. The customer sees nothing until the coach sends it, and is notified when they do.
+- **Privacy:** providers receive only derived values (age band, goal, targets, diet type, allergen groups, injuries by body part, and a body fat estimate and waist-to-height ratio worked out from the waist, neck and hip measurements). Never names, emails, dates of birth or free-text notes.
+- **Tracing:** every request is traced in LangSmith (and in MLflow on a developer's computer), and the trace ID is stored on the plan.
+- **One place for model parameters:** models, provider order, temperature, timeouts, retries, embedding and retrieval settings are all in [backend/params.yaml](backend/params.yaml). Keys and switches stay in `backend/.env`.
+- Built with LangChain and LangGraph. Code is in `backend/app/ai` (gateway, workflow) and `backend/app/rag` (handbooks, Pinecone).
+
 ---
 
 ## Tech stack
@@ -106,6 +122,7 @@ Rule-based for now — the AI agent layer replaces this in a later phase.
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -117,6 +134,8 @@ Rule-based for now — the AI agent layer replaces this in a later phase.
 ├── backend/
 │   ├── alembic/versions/       # Database migrations
 │   ├── app/
+│   │   ├── ai/                 # AI core: LLM gateway, plan workflow (LangGraph), prompts, tracing
+│   │   ├── rag/                # Handbooks: chunking, embeddings, Pinecone, coach approval, PDFs
 │   │   ├── api/
 │   │   │   ├── deps.py         # Auth dependencies + role guards
 │   │   │   └── routes/         # auth, coach, plans, progress, measurements, requests, notifications, health
@@ -124,7 +143,9 @@ Rule-based for now — the AI agent layer replaces this in a later phase.
 │   │   ├── db/                 # Models and async session
 │   │   ├── schemas/            # Pydantic request/response models
 │   │   └── services/           # Calculators, plan generator, weekly review, sessions, data export
+│   ├── params.yaml             # Model parameters for the AI layer (no secrets)
 │   └── scripts/                # seed.py, reset_data.py, create_app_role.py
+├── data/knowledge/             # Workout and diet handbooks (Markdown source + PDF copies)
 ├── frontend/src/
 │   ├── components/             # Navbar, plan views, metrics panel, onboarding wizard, unit inputs
 │   ├── context/                # Auth and notification state
@@ -153,7 +174,7 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | `auth_sessions` | One row per signed-in device: current/previous refresh token id, expires_at, revoked_at, `user_id` |
 | `coaches` | specialization, years_experience, bio |
 | `customers` | share_code, date_of_birth, gender, country, height, weight, waist, neck, hip, activity_level, primary_goal, diet_type, budget_level, stress_level, training_experience, training_location, training_days_per_week, dietary_preferences (JSONB), medical_conditions (JSONB), injuries (JSONB: body_part, severity, recovery_status, date_of_injury, notes), profile_updated_at, calorie_adjustment (kcal/day from weekly reviews), `coach_id` |
-| `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, `customer_id`, `coach_id` (cleared if the coach deletes their account) |
+| `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
 | `customer_requests` | request_type (meal/workout/injury/query), status, description, requested/approved meals (JSONB), coach_note |
@@ -186,11 +207,13 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | POST | `/coach/customers/link` | Coach — add by share code |
 | GET | `/coach/customers/{id}` | Coach — own customers only; includes weekly reviews |
 | POST | `/coach/customers/{id}/remove` | Coach — ends coaching |
-| POST | `/coach/customers/{id}/plans` | Coach — own customers only |
+| POST | `/coach/customers/{id}/plans` | Coach — own customers only. Drafts the plan with AI and saves it as a draft only the coach can see |
+| POST | `/coach/plans/{id}/send` | Coach — approve an AI draft and release it to the customer |
+| POST | `/coach/plans/{id}/discard` | Coach — hide a draft the customer never saw |
 | PUT, DELETE | `/coach/plans/{id}/meals` | Coach — edit or remove one meal of a diet plan |
 | POST | `/coach/reviews/{id}/apply` | Coach — apply a weekly review's calorie suggestion |
 | POST | `/coach/reviews/{id}/dismiss` | Coach — keep the current calorie target |
-| GET | `/plans/mine` | Customer — content withheld until approved |
+| GET | `/plans/mine` | Customer — sent plans only; content withheld until approved |
 | POST | `/plans/{id}/approve` | Customer |
 | GET | `/plans/my-coach` | Customer |
 | POST | `/plans/my-coach/leave` | Customer — ends coaching |
@@ -243,6 +266,8 @@ see the approval step). Share codes are printed when you run the seed script.
 | Customers can withdraw coach access themselves | Done |
 | Data export and account deletion (GDPR) | Done |
 | Plan contents withheld until the customer approves | Done |
+| AI plans are drafts until the coach reviews and sends them | Done |
+| No personal details sent to AI providers; AI output checked by the existing safety rules | Done |
 | Medical disclaimer + 18–70 age limit | Done |
 | Security headers (nosniff, DENY framing, HSTS in prod) | Done |
 | API docs disabled in production | Done |
@@ -271,6 +296,10 @@ See [SETUP.md](SETUP.md#deploying) for the deployment guide.
 uvicorn app.main:app --reload --reload-dir app
 pytest
 
+python -m app.ai.check          # test every AI key with one small call
+python -m app.rag.review status # which handbook chapters a coach has approved
+python -m app.rag.ingest        # embed the handbooks into Pinecone
+
 python -m scripts.seed          # insert demo data (skips existing accounts)
 python -m scripts.reset_data    # wipe all users, coaches, customers and plans
 
@@ -289,7 +318,8 @@ npm run build
 
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
-- AI agent layer (LangGraph) replacing the rule-based generators
+- Evaluation pipeline for the AI layer (RAGAS and safety scoring)
 - Chat assistant (UI shell exists, not yet wired to a model)
+- NeMo Guardrails
 - Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)
 - Indian regional cuisine support (BRD section 6)

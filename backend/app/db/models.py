@@ -23,6 +23,8 @@ from app.db.session import Base
 
 # JSONB on Postgres, plain JSON elsewhere so the test suite can run on SQLite.
 JsonList = JSONB().with_variant(JSON(), "sqlite")
+# Same, but Python None is stored as SQL NULL so "is it set?" can be asked in a query.
+JsonOrNull = JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
 
 
 def _pk() -> Mapped[uuid.UUID]:
@@ -176,12 +178,28 @@ class WorkoutDietPlan(Base):
     content: Mapped[dict] = mapped_column(JsonList, nullable=False)
     # Customers must accept a plan before its contents are released to them.
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # "draft": only the coach sees it. "sent": released to the customer. "discarded": hidden.
+    status: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="sent", server_default="sent", index=True
+    )
+    generator: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="rules", server_default="rules"
+    )
+    # When a draft was released to the customer. Empty for plans that were sent on creation.
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # For AI drafts: model, prompt version, handbook sources, gateway attempts, trace ID.
+    generation_meta: Mapped[dict | None] = mapped_column(JsonOrNull)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     customer: Mapped[Customer] = relationship(back_populates="plans")
+
+    @classmethod
+    def newest_first(cls):  # type: ignore[no-untyped-def]
+        """Order by when the customer received the plan, so a draft sent later counts as newer."""
+        return func.coalesce(cls.sent_at, cls.created_at).desc()
 
 
 class CustomerRequest(Base):

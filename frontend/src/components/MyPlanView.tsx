@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import EditableDietPlan from "./EditableDietPlan";
 import PlanCard, { type Plan, type WorkoutTracking } from "./PlanCard";
+import PreviousPlans from "./PreviousPlans";
 import { MEDICAL_DISCLAIMER } from "../config/brand";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -97,6 +98,32 @@ export default function MyPlanView({ planType, title, subtitle }: Props) {
     },
   };
 
+  const renderPlan = (plan: Plan) =>
+    planType === "diet" ? (
+      <EditableDietPlan
+        key={plan.id}
+        plan={plan}
+        requests={requests.filter((r) => r.request_type === "meal" && r.plan_id === plan.id)}
+        hasCoach={!!user?.customer?.coach_id}
+        onChanged={load}
+      />
+    ) : (
+      // Ticks count against the newest accepted plan, so only that one is tickable.
+      <PlanCard
+        key={plan.id}
+        plan={plan}
+        workoutTracking={plan.id === approved[0].id ? tracking : undefined}
+      >
+        {plan.id === approved[0].id && (
+          <p className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+            Tick off exercises as you finish them this week — they show up in your progress
+            tracking automatically.
+            {trackError && <span className="mt-1 block text-red-600">{trackError}</span>}
+          </p>
+        )}
+      </PlanCard>
+    );
+
   return (
     <div className="space-y-6">
       <header>
@@ -113,34 +140,13 @@ export default function MyPlanView({ planType, title, subtitle }: Props) {
           No {planType} plan yet. Only your coach can generate plans for you.
         </p>
       ) : (
-        approved.map((plan) =>
-          planType === "diet" ? (
-            <EditableDietPlan
-              key={plan.id}
-              plan={plan}
-              requests={requests.filter(
-                (r) => r.request_type === "meal" && r.plan_id === plan.id,
-              )}
-              hasCoach={!!user?.customer?.coach_id}
-              onChanged={load}
-            />
-          ) : (
-            // Ticks count against the newest accepted plan, so only that one is tickable.
-            <PlanCard
-              key={plan.id}
-              plan={plan}
-              workoutTracking={plan.id === approved[0].id ? tracking : undefined}
-            >
-              {plan.id === approved[0].id && (
-                <p className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-                  Tick off exercises as you finish them this week — they show up in your
-                  progress tracking automatically.
-                  {trackError && <span className="mt-1 block text-red-600">{trackError}</span>}
-                </p>
-              )}
-            </PlanCard>
-          ),
-        )
+        <>
+          {/* Plans come newest first: the first accepted one is the current plan. */}
+          {approved.slice(0, 1).map(renderPlan)}
+          <PreviousPlans planType={planType} count={approved.length - 1}>
+            {approved.slice(1).map(renderPlan)}
+          </PreviousPlans>
+        </>
       )}
     </div>
   );

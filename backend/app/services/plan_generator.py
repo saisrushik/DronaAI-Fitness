@@ -276,6 +276,11 @@ def _injured_parts(customer: Customer, *levels: str) -> list[str]:
     return list(dict.fromkeys(parts))
 
 
+def injured_parts(customer: Customer) -> list[str]:
+    """Body parts whose exercises are currently excluded."""
+    return _injured_parts(customer, "exclude", "protect")
+
+
 def excluded_exercises(customer: Customer) -> set[str]:
     """Every exercise the customer's current injuries rule out."""
     parts = _injured_parts(customer, "exclude", "protect")
@@ -522,7 +527,10 @@ def _build_session(session: str, option: dict, target_calories: float) -> dict:
     return {"name": session, "option": option["name"], "items": items, "totals": _rounded(totals)}
 
 
-def generate_diet_plan(customer: Customer) -> dict:
+def generate_diet_plan(
+    customer: Customer, meal_options: dict[str, list[dict]] | None = None
+) -> dict:
+    """Builds the 7-day plan. meal_options replaces the catalog meals (used for AI drafts)."""
     targets = calculate_targets(
         weight_kg=customer.weight_kg or 70,
         height_cm=customer.height_cm or 170,
@@ -557,7 +565,7 @@ def generate_diet_plan(customer: Customer) -> dict:
         )
 
     calories = targets["target_calories"]
-    options_by_session = {
+    options_by_session = meal_options or {
         session: meal_options_for(
             session, style, avoided_tags, calories * SESSION_CALORIE_SHARE[session]
         )

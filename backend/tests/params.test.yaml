@@ -1,0 +1,52 @@
+# Fixed parameters for the automated tests, so editing backend/params.yaml never breaks a test.
+# tests/conftest.py points AI_PARAMS_FILE at this file. It must have the same keys as the real one.
+
+llm:
+  provider_order: [sarvam, groq, gemini, openrouter]
+  temperature: 0.2
+  max_output_tokens: 4096
+  call_timeout_seconds: 40
+  request_budget_seconds: 90
+  tries_per_provider: 2
+  providers:
+    sarvam:
+      model: sarvam-test
+      structured_output: function_calling
+    groq:
+      model: groq-test
+      structured_output: json_schema
+    gemini:
+      model: gemini-test
+      structured_output: default
+    openrouter:
+      model: openrouter-test
+      structured_output: json_schema
+      reasoning: false
+
+circuit_breaker:
+  failures_before_pause: 3
+  pause_seconds: 60
+  unusable_pause_seconds: 600
+
+embeddings:
+  model: embedding-test
+  dimensions: 768
+  batch_size: 20
+
+knowledge_base:
+  version: v1
+  chunk_target_words: 320
+  chunk_max_words: 420
+  chunk_min_words: 12
+
+retrieval:
+  top_k: 3
+  max_chunks: 10
+  timeout_seconds: 15
+  max_chunk_chars: 1200
+
+plans:
+  max_repairs: 1
+  prompt_versions:
+    workout: v1
+    diet: v1

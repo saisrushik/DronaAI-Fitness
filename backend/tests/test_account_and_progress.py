@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register
+from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register, sent_plan
 from tests.test_requests import _accepted_diet_plan, _as
 
 pytestmark = pytest.mark.asyncio
@@ -287,11 +287,9 @@ async def test_daily_progress_log_upserts(client: AsyncClient) -> None:
 async def test_plan_exercises_are_ticked_off_from_the_plan(client: AsyncClient) -> None:
     _, customer_id = await _accepted_diet_plan(client)
     await _as(client, COACH["email"])
-    workout = await client.post(
-        f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": "workout"}
-    )
+    workout = await sent_plan(client, customer_id, "workout")
     await _as(client, CUSTOMER["email"])
-    plan = (await client.post(f"/api/v1/plans/{workout.json()['id']}/approve")).json()
+    plan = (await client.post(f"/api/v1/plans/{workout['id']}/approve")).json()
 
     planned = plan["content"]["days"][0]
     names = [e["name"] for e in planned["exercises"]]
@@ -571,10 +569,7 @@ async def test_safety_interventions_are_logged(client: AsyncClient) -> None:
     await client.put("/api/v1/auth/me/customer-profile", json=HEALTH_CHANGE)
     await _as(client, COACH["email"])
     for plan_type in ("workout", "diet"):
-        plan = await client.post(
-            f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": plan_type}
-        )
-        assert plan.status_code == 201, plan.text
+        await sent_plan(client, customer_id, plan_type)
 
     await _as(client, CUSTOMER["email"])
     logged = (await client.get("/api/v1/auth/me/export")).json()["safety_checks"]

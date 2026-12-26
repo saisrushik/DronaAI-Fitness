@@ -1,7 +1,7 @@
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register
+from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register, sent_plan
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,13 +43,12 @@ async def _accepted_diet_plan(client: AsyncClient) -> tuple[str, str]:
         "/api/v1/coach/customers/link", json={"share_code": me["customer"]["share_code"]}
     )
     customer_id = linked.json()["id"]
-    plan = await client.post(
-        f"/api/v1/coach/customers/{customer_id}/plans", json={"plan_type": "diet"}
-    )
-    plan_id = plan.json()["id"]
+    plan_id = (await sent_plan(client, customer_id, "diet"))["id"]
 
     await _as(client, CUSTOMER["email"])
     assert (await client.post(f"/api/v1/plans/{plan_id}/approve")).status_code == 200
+    # The customer has seen the "your coach sent you a new plan" notification.
+    await client.post("/api/v1/notifications/read-all")
     return plan_id, customer_id
 
 
@@ -71,8 +70,8 @@ async def test_meal_request_flow_with_notifications(client: AsyncClient) -> None
 
     mine = (await client.get("/api/v1/notifications")).json()
     assert mine["unread"] == 1
-    assert mine["items"][0]["request_id"] == request["id"]
-    assert "sent to your coach" in mine["items"][0]["message"]
+    confirmation = next(n for n in mine["items"] if n["request_id"] == request["id"])
+    assert "sent to your coach" in confirmation["message"]
 
     # Plan content is unchanged until the coach approves.
     plan = (await client.get("/api/v1/plans/mine")).json()[0]
@@ -213,7 +212,8 @@ async def test_notifications_mark_read(client: AsyncClient) -> None:
 
     inbox = (await client.get("/api/v1/notifications")).json()
     assert inbox["unread"] == 2
-    one = await client.post(f"/api/v1/notifications/{inbox['items'][0]['id']}/read")
+    unread = next(n for n in inbox["items"] if n["read_at"] is None)
+    one = await client.post(f"/api/v1/notifications/{unread['id']}/read")
     assert one.json()["read_at"] is not None
     assert (await client.get("/api/v1/notifications")).json()["unread"] == 1
 
