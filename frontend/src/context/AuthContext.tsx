@@ -105,6 +105,8 @@ export interface User {
 interface Credentials {
   email: string;
   password: string;
+  /** "Keep me signed in". Off: the sign-in ends when the browser is closed. */
+  remember_me: boolean;
 }
 
 export interface RegisterInput {

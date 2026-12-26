@@ -130,6 +130,8 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: Email
     password: str = Field(max_length=128)
+    # "Keep me signed in". Off: the sign-in ends when the browser is closed.
+    remember_me: bool = False
 
 
 class TokenResponse(BaseModel):

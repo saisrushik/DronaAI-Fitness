@@ -19,8 +19,12 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    # Sliding: every refresh pushes the expiry out again, so active users stay signed in.
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Both are sliding: every refresh pushes the expiry out again, so active users stay signed in.
+    # With "Keep me signed in" ticked, the sign-in survives closing the browser for this long.
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # Without it, the cookies end with the browser. Browsers can restore a closed session, so
+    # the sign-in also ends on the server after this long without use.
+    BROWSER_SESSION_EXPIRE_HOURS: int = 12
 
     # Auth cookies. Cross-site deployments need SECURE=true and SAMESITE=none.
     COOKIE_NAME: str = "fitness_session"

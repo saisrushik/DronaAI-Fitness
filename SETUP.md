@@ -379,15 +379,17 @@ The frontend and API sit on different domains, so the session cookies must be cr
 With `SameSite=lax` across domains the browser silently drops the cookie and **login appears to
 succeed but every subsequent request is unauthenticated**. The blueprint sets these correctly.
 
-There are two cookies, both httpOnly:
+There are two cookies, both httpOnly. How long they last depends on **Keep me signed in** at login:
 
-| Cookie | Lifetime | Sent to |
-|---|---|---|
-| `fitness_session` (access) | 15 minutes | Every API call |
-| `fitness_refresh` | 30 days, extended on each use | `/api/v1/auth/*` only |
+| Cookie | Sent to | Keep me signed in | Not ticked |
+|---|---|---|---|
+| `fitness_session` (access) | Every API call | 15 minutes | Until the browser closes (the token inside still lasts 15 minutes) |
+| `fitness_refresh` | `/api/v1/auth/*` only | 7 days, extended on each use | Until the browser closes, and at most 12 hours without use |
 
 The frontend renews the access cookie automatically when it gets a `401`. Override the lifetimes
-with `ACCESS_TOKEN_EXPIRE_MINUTES` and `REFRESH_TOKEN_EXPIRE_DAYS` if needed.
+with `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS` and `BROWSER_SESSION_EXPIRE_HOURS`
+if needed. A browser set to reopen its last tabs can keep a closed session alive, which is why
+the 12-hour limit is also enforced on the server.
 
 ## Post-deploy checklist
 

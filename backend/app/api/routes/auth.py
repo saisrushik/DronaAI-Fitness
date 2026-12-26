@@ -80,10 +80,12 @@ def _to_me(user: User) -> MeResponse:
     )
 
 
-async def _sign_in(request: Request, response: Response, db: AsyncSession, user_id) -> None:
+async def _sign_in(
+    request: Request, response: Response, db: AsyncSession, user_id, remember: bool = False
+) -> None:
     """Starts a new session, ending whichever one this browser held before."""
     await _end_browser_session(request, db)
-    session = await start_session(db, user_id)
+    session = await start_session(db, user_id, remember)
     await db.commit()
     set_auth_cookies(response, session)
 
@@ -192,7 +194,7 @@ async def login(
     if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
 
-    await _sign_in(request, response, db, user.id)
+    await _sign_in(request, response, db, user.id, payload.remember_me)
     return _to_me(await _reload(db, user.id))
 
 

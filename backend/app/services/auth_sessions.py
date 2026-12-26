@@ -3,6 +3,10 @@
 The access token is short-lived and names its session; every request checks that session is
 still active, so logging out or revoking takes effect immediately. The refresh token is rotated
 on each use, and replaying an already-used one revokes the whole session.
+
+A session lasts as long as the user asked for at login. With "Keep me signed in" it survives
+closing the browser; without it the cookies have no expiry date, so the browser drops them
+when it closes.
 """
 
 import uuid
@@ -30,19 +34,25 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _refresh_lifetime() -> timedelta:
-    return timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+def _lifetime(remember: bool) -> timedelta:
+    """How long a session may go unused before it ends."""
+    if remember:
+        return timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    return timedelta(hours=settings.BROWSER_SESSION_EXPIRE_HOURS)
 
 
 def is_active(session: AuthSession) -> bool:
     return session.revoked_at is None and _utc(session.expires_at) > _now()
 
 
-async def start_session(db: AsyncSession, user_id: uuid.UUID) -> AuthSession:
+async def start_session(
+    db: AsyncSession, user_id: uuid.UUID, remember: bool = False
+) -> AuthSession:
     session = AuthSession(
         user_id=user_id,
         refresh_jti=new_token_id(),
-        expires_at=_now() + _refresh_lifetime(),
+        remember=remember,
+        expires_at=_now() + _lifetime(remember),
     )
     db.add(session)
     await db.flush()
@@ -53,7 +63,7 @@ def rotate(session: AuthSession) -> None:
     session.previous_jti = session.refresh_jti
     session.refresh_jti = new_token_id()
     session.rotated_at = _now()
-    session.expires_at = _now() + _refresh_lifetime()
+    session.expires_at = _now() + _lifetime(session.remember)
 
 
 def is_recent_previous(session: AuthSession, jti: str) -> bool:
@@ -100,6 +110,12 @@ def session_id_from_request(request: Request, bearer: str | None = None) -> uuid
 
 def set_auth_cookies(response: Response, session: AuthSession) -> None:
     user_id = str(session.user_id)
+    lifetime = _lifetime(session.remember)
+
+    def max_age(seconds: float) -> int | None:
+        # No max_age makes a "session cookie", which the browser drops when it closes.
+        return int(seconds) if session.remember else None
+
     common = {
         "httponly": True,
         "secure": settings.COOKIE_SECURE,
@@ -108,7 +124,7 @@ def set_auth_cookies(response: Response, session: AuthSession) -> None:
     response.set_cookie(
         key=settings.COOKIE_NAME,
         value=create_token(user_id, ACCESS, sid=str(session.id)),
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        max_age=max_age(settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
         path="/",
         **common,
     )
@@ -118,11 +134,11 @@ def set_auth_cookies(response: Response, session: AuthSession) -> None:
         value=create_token(
             user_id,
             REFRESH,
-            expires_in=_refresh_lifetime(),
+            expires_in=lifetime,
             sid=str(session.id),
             jti=session.refresh_jti,
         ),
-        max_age=int(_refresh_lifetime().total_seconds()),
+        max_age=max_age(lifetime.total_seconds()),
         path=REFRESH_COOKIE_PATH,
         **common,
     )

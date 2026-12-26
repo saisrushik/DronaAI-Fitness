@@ -1,6 +1,10 @@
+from datetime import datetime, timezone
+
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.db.models import AuthSession
 from tests.conftest import COACH, CUSTOMER, login, register
 
 pytestmark = pytest.mark.asyncio
@@ -174,3 +178,59 @@ async def test_logout_everywhere_ends_other_devices(client: AsyncClient) -> None
     assert response.status_code == 200
     assert (await client.get("/api/v1/auth/me", headers=_bearer(laptop))).status_code == 401
     assert (await client.get("/api/v1/auth/me", headers=_bearer(phone))).status_code == 401
+
+
+# --- "Keep me signed in" ---
+
+
+def _cookie_lifetimes(response) -> dict[str, int | None]:
+    """Seconds each auth cookie is kept for; None for a cookie that ends with the browser."""
+    lifetimes: dict[str, int | None] = {}
+    for header in response.headers.get_list("set-cookie"):
+        name = header.split("=", 1)[0]
+        max_age = [part for part in header.split("; ") if part.lower().startswith("max-age=")]
+        assert "expires=" not in header.lower()
+        lifetimes[name] = int(max_age[0].split("=")[1]) if max_age else None
+    return lifetimes
+
+
+async def _session(client: AsyncClient) -> AuthSession:
+    async with client.session_factory() as db:  # type: ignore[attr-defined]
+        return (await db.scalars(select(AuthSession).where(AuthSession.revoked_at.is_(None)))).one()
+
+
+def _hours_left(session: AuthSession) -> float:
+    expires = session.expires_at.replace(tzinfo=timezone.utc)
+    return (expires - datetime.now(timezone.utc)).total_seconds() / 3600
+
+
+async def test_sign_in_ends_with_the_browser_unless_the_user_asks_to_be_remembered(
+    client: AsyncClient,
+) -> None:
+    await register(client, CUSTOMER)
+    credentials = {"email": CUSTOMER["email"], "password": CUSTOMER["password"]}
+
+    response = await client.post("/api/v1/auth/login", json=credentials)
+    assert _cookie_lifetimes(response) == {"fitness_session": None, "fitness_refresh": None}
+    # A browser can restore a closed session, so the server also ends it after 12 idle hours.
+    assert 11.9 < _hours_left(await _session(client)) <= 12
+
+    # Refreshing does not turn it into a remembered sign-in.
+    refreshed = await client.post("/api/v1/auth/refresh")
+    assert _cookie_lifetimes(refreshed) == {"fitness_session": None, "fitness_refresh": None}
+
+
+async def test_remembered_sign_in_lasts_seven_days_and_stays_remembered(
+    client: AsyncClient,
+) -> None:
+    await register(client, CUSTOMER)
+    credentials = {"email": CUSTOMER["email"], "password": CUSTOMER["password"], "remember_me": True}
+    week = 7 * 24 * 3600
+
+    response = await client.post("/api/v1/auth/login", json=credentials)
+    assert _cookie_lifetimes(response) == {"fitness_session": 900, "fitness_refresh": week}
+    assert 167.9 < _hours_left(await _session(client)) <= 168
+
+    refreshed = await client.post("/api/v1/auth/refresh")
+    assert _cookie_lifetimes(refreshed) == {"fitness_session": 900, "fitness_refresh": week}
+    assert (await _session(client)).remember is True

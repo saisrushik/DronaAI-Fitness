@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from "react-router-dom";
+import GuestOnly from "./components/GuestOnly";
 import Layout from "./components/Layout";
 import RequireAuth from "./components/RequireAuth";
 import { AuthProvider } from "./context/AuthContext";
@@ -25,8 +26,10 @@ export default function App() {
         <Routes>
           <Route element={<Layout />}>
             <Route index element={<LandingPage />} />
-            <Route path="login" element={<LoginPage />} />
-            <Route path="register" element={<RegisterPage />} />
+            <Route element={<GuestOnly />}>
+              <Route path="login" element={<LoginPage />} />
+              <Route path="register" element={<RegisterPage />} />
+            </Route>
 
             <Route element={<RequireAuth />}>
               <Route path="profile" element={<ProfilePage />} />

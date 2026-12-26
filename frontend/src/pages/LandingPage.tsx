@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { homePath } from "../lib/home";
 
 const features = [
   {
@@ -28,7 +29,7 @@ const steps = [
 
 export default function LandingPage() {
   const { user } = useAuth();
-  const homeLink = user?.role === "coach" ? "/customers" : "/workout-plan";
+  const homeLink = user ? homePath(user) : "/register";
 
   return (
     <div className="space-y-12 sm:space-y-16">
@@ -102,7 +103,7 @@ export default function LandingPage() {
         <p className="max-w-xl text-slate-600">
           Create your profile and get your first personalized plan today.
         </p>
-        <Link to={user ? homeLink : "/register"} className="btn-primary px-6 py-3">
+        <Link to={homeLink} className="btn-primary px-6 py-3">
           {user ? "Go to my dashboard" : "Create free account"}
         </Link>
       </section>

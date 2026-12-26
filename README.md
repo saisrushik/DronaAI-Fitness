@@ -11,7 +11,9 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 ## What's built
 
 ### Authentication
-- Sessions use **httpOnly cookies** that JavaScript can't read: a 15-minute access token and a 30-day refresh token. The refresh token is rotated on every use and only sent to `/auth/*`.
+- Sessions use **httpOnly cookies** that JavaScript can't read: a 15-minute access token and a refresh token. The refresh token is rotated on every use and only sent to `/auth/*`.
+- **Keep me signed in** is a choice at login. Ticked: the sign-in lasts 7 days on that device, extended each time it is used. Not ticked: it ends when the browser is closed, and after 12 hours without use.
+- Opening the login or sign-up page while signed in goes straight to your own pages.
 - Every session is stored server-side, so logout takes effect immediately. **Log out on all devices** ends every session. Changing your password, email or role signs out your other devices.
 - Replaying an already-used refresh token is treated as theft and ends that session.
 - Passwords hashed with bcrypt; complexity enforced (8+ chars, uppercase, number, special).
@@ -171,7 +173,7 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | Table | Holds |
 |---|---|
 | `users` | email, password_hash, first_name, last_name, role, unit_system (metric/imperial), disclaimer_accepted_at |
-| `auth_sessions` | One row per signed-in device: current/previous refresh token id, expires_at, revoked_at, `user_id` |
+| `auth_sessions` | One row per signed-in device: current/previous refresh token id, remember (keep me signed in), expires_at, revoked_at, `user_id` |
 | `coaches` | specialization, years_experience, bio |
 | `customers` | share_code, date_of_birth, gender, country, height, weight, waist, neck, hip, activity_level, primary_goal, diet_type, budget_level, stress_level, training_experience, training_location, training_days_per_week, dietary_preferences (JSONB), medical_conditions (JSONB), injuries (JSONB: body_part, severity, recovery_status, date_of_injury, notes), profile_updated_at, calorie_adjustment (kcal/day from weekly reviews), `coach_id` |
 | `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
