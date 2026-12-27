@@ -47,3 +47,6 @@ mlruns/
 mlartifacts/
 mlflow.db
 logs/
+
+# Evaluation run outputs (python -m evals.run)
+backend/evals/results/

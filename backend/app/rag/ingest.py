@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from app.ai.config import AISettings, ai_settings
 from app.ai.params import params
-from app.ai.tracing import reach_local_server_directly
+from app.ai.tracing import mlflow_server_answers
 from app.rag.chunker import Chunk, chunk_chapter
 from app.rag.embeddings import Embedder, EmbeddingError, build_embedder
 from app.rag.loader import KBS, load_chapters
@@ -109,10 +109,12 @@ def _log_to_mlflow(result: IngestResult, settings: AISettings) -> None:
     """Records the run in the local MLflow server, if one is configured and installed."""
     if not settings.MLFLOW_TRACKING_URI:
         return
+    if not mlflow_server_answers(settings.MLFLOW_TRACKING_URI):
+        print("  (MLflow logging skipped: no MLflow server answers at MLFLOW_TRACKING_URI)")
+        return
     try:
         import mlflow
 
-        reach_local_server_directly(settings.MLFLOW_TRACKING_URI)
         mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
         mlflow.set_experiment("drona-ingest")
         with mlflow.start_run(run_name=f"ingest-{result.namespace}"):

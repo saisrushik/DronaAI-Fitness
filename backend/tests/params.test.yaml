@@ -50,3 +50,20 @@ plans:
   prompt_versions:
     workout: v1
     diet: v1
+
+evals:
+  tracking_name: drona-eval-test
+  judge_order: [groq, gemini, openrouter, sarvam]
+  judge_temperature: 0
+  safety_model: prism-test
+  safety_review_threshold: 0.5
+  row_delay_seconds: 0
+  ragas_workers: 2
+  targets:
+    context_precision: 0.70
+    context_recall: 0.80
+    chapter_hit_rate: 0.90
+    faithfulness: 0.85
+    plan_quality: 4.0
+    max_fallback_rate: 0.10
+    p95_seconds: 20

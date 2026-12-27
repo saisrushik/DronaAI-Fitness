@@ -6,6 +6,7 @@ Nothing here may break plan generation: a tracing problem is logged and ignored.
 import hashlib
 import logging
 import os
+import urllib.request
 from urllib.parse import urlsplit
 
 from app.ai.config import AISettings
@@ -31,6 +32,22 @@ def reach_local_server_directly(uri: str) -> None:
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = ",".join([*entries, host])
 
 
+def mlflow_server_answers(uri: str, timeout_seconds: float = 3.0) -> bool:
+    """Whether MLflow can be used at this address.
+
+    MLflow keeps retrying a server that is not running for about four minutes, which would
+    hold up the first plan request. Asking the server's health page first costs three seconds.
+    """
+    if not uri.lower().startswith(("http://", "https://")):
+        return True  # a local file or database store: nothing to wait for
+    reach_local_server_directly(uri)
+    try:
+        with urllib.request.urlopen(f"{uri.rstrip('/')}/health", timeout=timeout_seconds) as response:  # noqa: S310
+            return response.status == 200
+    except Exception:  # noqa: BLE001 - not running, refused, timed out: all mean "no"
+        return False
+
+
 def configure_tracing(settings: AISettings) -> None:
     """Turns tracing on once. Safe to call on every request."""
     global _configured
@@ -49,11 +66,12 @@ def configure_tracing(settings: AISettings) -> None:
     else:
         os.environ["LANGSMITH_TRACING"] = "false"
 
-    if settings.MLFLOW_TRACKING_URI:
+    if settings.MLFLOW_TRACKING_URI and not mlflow_server_answers(settings.MLFLOW_TRACKING_URI):
+        logger.warning("MLflow tracing is off: no MLflow server answers at MLFLOW_TRACKING_URI")
+    elif settings.MLFLOW_TRACKING_URI:
         try:
             import mlflow
 
-            reach_local_server_directly(settings.MLFLOW_TRACKING_URI)
             mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
             mlflow.set_experiment(settings.LANGSMITH_PROJECT)
             mlflow.langchain.autolog()

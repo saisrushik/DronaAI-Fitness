@@ -110,6 +110,36 @@ class PlanParams(_Section):
         return self
 
 
+class EvalTargets(_Section):
+    """Scores an evaluation run must reach. Safety checks are not listed: they must be 100%."""
+
+    context_precision: float = Field(ge=0, le=1)
+    context_recall: float = Field(ge=0, le=1)
+    chapter_hit_rate: float = Field(ge=0, le=1)
+    faithfulness: float = Field(ge=0, le=1)
+    plan_quality: float = Field(ge=1, le=5)
+    max_fallback_rate: float = Field(ge=0, le=1)
+    p95_seconds: float = Field(gt=0, le=600)
+
+
+class EvalParams(_Section):
+    # Used as the MLflow experiment and the LangSmith project of evaluation runs.
+    tracking_name: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    judge_order: list[ProviderName] = Field(min_length=1)
+    judge_temperature: float = Field(ge=0, le=2)
+    safety_model: str = Field(min_length=1)
+    safety_review_threshold: float = Field(gt=0, lt=1)
+    row_delay_seconds: float = Field(ge=0, le=120)
+    ragas_workers: int = Field(ge=1, le=16)
+    targets: EvalTargets
+
+    @model_validator(mode="after")
+    def _judges_unique(self) -> "EvalParams":
+        if len(set(self.judge_order)) != len(self.judge_order):
+            raise ValueError("judge_order lists a provider twice")
+        return self
+
+
 class Params(_Section):
     llm: LLMParams
     circuit_breaker: CircuitBreakerParams
@@ -117,6 +147,14 @@ class Params(_Section):
     knowledge_base: KnowledgeBaseParams
     retrieval: RetrievalParams
     plans: PlanParams
+    evals: EvalParams
+
+    @model_validator(mode="after")
+    def _judges_have_models(self) -> "Params":
+        missing = [name for name in self.evals.judge_order if name not in self.llm.providers]
+        if missing:
+            raise ValueError(f"evals.judge_order names {missing}, which have no entry under llm.providers")
+        return self
 
 
 def load_params(path: Path | None = None) -> Params:

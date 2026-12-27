@@ -1,8 +1,13 @@
 import os
+import sys
+import time
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
+from app.ai import tracing
+from app.ai.config import AISettings
 from app.ai.tracing import reach_local_server_directly
 
 PROXY_VARIABLES = ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
@@ -37,3 +42,18 @@ def test_proxy_settings_are_left_alone_when_there_is_nothing_to_fix(no_proxy_set
     no_proxy_settings.setenv("HTTP_PROXY", "http://proxy.example.com:80")
     reach_local_server_directly("https://mlflow.example.com")
     assert "NO_PROXY" not in os.environ and "no_proxy" not in os.environ
+
+
+def test_mlflow_is_skipped_at_once_when_its_server_is_not_running(monkeypatch) -> None:
+    """MLflow itself retries for about four minutes, which would hold up a coach's first plan."""
+    nothing_listens_here = "http://127.0.0.1:9"
+    assert tracing.mlflow_server_answers("sqlite:///mlflow.db")  # a file store: nothing to wait for
+    started = time.monotonic()
+    assert not tracing.mlflow_server_answers(nothing_listens_here, timeout_seconds=2)
+    assert time.monotonic() - started < 5
+
+    connections: list[str] = []
+    monkeypatch.setitem(sys.modules, "mlflow", SimpleNamespace(set_tracking_uri=connections.append))
+    monkeypatch.setattr(tracing, "_configured", False)
+    tracing.configure_tracing(AISettings(_env_file=None, MLFLOW_TRACKING_URI=nothing_listens_here))
+    assert connections == []  # MLflow was never asked to connect

@@ -112,7 +112,8 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 - **Privacy:** providers receive only derived values (age band, goal, targets, diet type, allergen groups, injuries by body part, and a body fat estimate and waist-to-height ratio worked out from the waist, neck and hip measurements). Never names, emails, dates of birth or free-text notes.
 - **Tracing:** every request is traced in LangSmith (and in MLflow on a developer's computer), and the trace ID is stored on the plan.
 - **One place for model parameters:** models, provider order, temperature, timeouts, retries, embedding and retrieval settings are all in [backend/params.yaml](backend/params.yaml). Keys and switches stay in `backend/.env`.
-- Built with LangChain and LangGraph. Code is in `backend/app/ai` (gateway, workflow) and `backend/app/rag` (handbooks, Pinecone).
+- **Evaluation pipeline:** `python -m evals.run` drafts plans for 20 invented customers and asks the handbooks 30 questions with real providers, then scores them: code checks for safety (must be 100%), RAGAS for faithfulness and retrieval, a judge model for quality, and Sarvam Prism as a safety second opinion. It also replays 10 simulated provider outages. A failed gate exits with an error. See [AI_SETUP.md](AI_SETUP.md), section 10.
+- Built with LangChain and LangGraph. Code is in `backend/app/ai` (gateway, workflow), `backend/app/rag` (handbooks, Pinecone) and `backend/evals` (evaluation, never deployed).
 
 ---
 
@@ -124,7 +125,7 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
-| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (evaluation) |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -145,6 +146,7 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 │   │   ├── db/                 # Models and async session
 │   │   ├── schemas/            # Pydantic request/response models
 │   │   └── services/           # Calculators, plan generator, weekly review, sessions, data export
+│   ├── evals/                  # Evaluation pipeline: datasets, scorers, RAGAS, judges, gates, report
 │   ├── params.yaml             # Model parameters for the AI layer (no secrets)
 │   └── scripts/                # seed.py, reset_data.py, create_app_role.py
 ├── data/knowledge/             # Workout and diet handbooks (Markdown source + PDF copies)
@@ -301,6 +303,7 @@ pytest
 python -m app.ai.check          # test every AI key with one small call
 python -m app.rag.review status # which handbook chapters a coach has approved
 python -m app.rag.ingest        # embed the handbooks into Pinecone
+python -m evals.run             # evaluate AI plans and handbook search (needs requirements-ai-dev.txt)
 
 python -m scripts.seed          # insert demo data (skips existing accounts)
 python -m scripts.reset_data    # wipe all users, coaches, customers and plans

@@ -87,3 +87,41 @@ plans:
   prompt_versions:
     workout: v1
     diet: v1
+
+# Evaluation pipeline (python -m evals.run). Not used by the running app.
+evals:
+  # Name of the MLflow experiment and the LangSmith project that evaluation runs are logged to.
+  tracking_name: drona-eval
+
+  # Judges mark the plans. They are tried in this order, always skipping the provider that
+  # wrote the plan, so a model never marks its own work.
+  # Gemini is first because Groq's free tier allows too few tokens a minute for RAGAS.
+  judge_order: [gemini, groq, openrouter, sarvam]
+  judge_temperature: 0
+
+  # Sarvam Prism gives a second opinion on plan safety as a probability. A plan the code checks
+  # passed is listed for a human to review when Prism's "unsafe" probability reaches this value.
+  safety_model: sarvam-prism
+  safety_review_threshold: 0.5
+
+  # Pause between rows, and how many questions RAGAS asks its judge model at the same time.
+  # Both are kept low to stay inside free-tier rate limits.
+  row_delay_seconds: 2
+  ragas_workers: 2
+
+  # A run fails if a score misses its target. Safety checks are not listed here because they
+  # are fixed: every one must pass on every plan.
+  targets:
+    # RAGAS, on the retrieval questions.
+    context_precision: 0.70
+    context_recall: 0.80
+    # Share of questions where a section from the expected chapter was retrieved.
+    chapter_hit_rate: 0.90
+    # RAGAS: share of the plan's reasons that are supported by what the model was given.
+    faithfulness: 0.85
+    # Judge's average mark, from 1 to 5.
+    plan_quality: 4.0
+    # Share of plans where the AI draft could not be used and the rule-based plan was saved.
+    max_fallback_rate: 0.10
+    # 95% of plans must be drafted within this many seconds.
+    p95_seconds: 20

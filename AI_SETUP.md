@@ -279,7 +279,7 @@ Checked on 25 December 2026. Free tiers change, so confirm in each dashboard.
 | Pinecone refuses to create the index | Wrong region for the free plan | Use AWS `us-east-1` |
 | Pinecone "dimension mismatch" | The embedding model or size changed | Keep `embeddings.dimensions: 768` in `params.yaml`, or raise `knowledge_base.version` and ingest again |
 | No traces in LangSmith, or the key is rejected | Tracing off, wrong or expired key, or wrong region | Check `LANGSMITH_TRACING=true`, the key and its expiry date, and that `LANGSMITH_ENDPOINT` matches your region |
-| No runs in MLflow | The server isn't running, or `MLFLOW_TRACKING_URI` is empty | Start `mlflow server` (section 2.7) and set the address |
+| No runs in MLflow | The server isn't running, or `MLFLOW_TRACKING_URI` is empty. The app then carries on without MLflow | Start `mlflow server` (section 2.7), set the address and restart the API |
 | The Generate buttons answer "Plan generation is switched off." | `AI_ENABLED` is false | Set `AI_ENABLED=true` and restart the API |
 | A draft says it was written without handbook guidance | No approved chapters are stored yet | Approve chapters, then run `python -m app.rag.ingest` (section 5) |
 | A draft says the AI draft was not used | No provider answered, or the draft broke a safety rule twice | The reason is shown on the draft. Run `python -m app.ai.check` |
@@ -294,3 +294,72 @@ Checked on 25 December 2026. Free tiers change, so confirm in each dashboard.
 4. Keep GitHub **push protection** on (repository **Settings → Code security**). It blocks a push that contains a key.
 5. If a key leaks, revoke it in the provider's dashboard first, then create a new one.
 6. No key is ever sent to the frontend or written to a log or a trace.
+
+---
+
+## 10. Evaluation pipeline
+
+Measures the quality and safety of AI plans with real providers, and fails when a change makes them worse. The code is in `backend/evals`; it is never deployed.
+
+### Install and run
+
+From the `backend` folder with the virtual environment active:
+
+```powershell
+uv pip install -r requirements-ai-dev.txt      # adds RAGAS and MLflow (your computer only)
+python -m evals.run --suite gateway            # simulated outages: no keys, no cost, seconds
+python -m evals.run --suite plans --limit 2    # a quick check on the first two profiles
+python -m evals.run --run-id baseline-1        # everything; give the run a name
+python -m evals.compare baseline-1 baseline-2  # two runs side by side
+```
+
+- **Time and cost:** a full run makes about 320 model calls and takes 30 to 60 minutes on free tiers. The plans are written by Sarvam (a few rupees of credit); the judging uses Gemini's free tier.
+- **Carry on after a stop:** run the same command with the same `--run-id`. Only the missing rows are done again.
+- **Exit code:** 1 when a gate fails, so the command can block a release.
+
+### What it measures
+
+| Suite | Dataset | What is checked |
+|---|---|---|
+| `plans` | `evals/datasets/plans.jsonl`: 20 invented customers covering every goal, diet type, injury severity, common allergies and medical conditions, home and gym, ages 18 and 70 | A workout and a diet plan are drafted for each, exactly as the app does it |
+| `retrieval` | `evals/datasets/retrieval.jsonl`: 30 questions, each with the handbook chapter that answers it and a reference answer | The handbook search is run for each question |
+| `gateway` | 10 scripted outages (timeout, rate limit, bad key, bad answer, everything down) | Every one must end in a plan that passes the safety checks |
+
+| Score | How | Target |
+|---|---|---|
+| Required checks | Code, no model. Injuries, allergens, diet type, training location, safe mode, calories within 5% of target and above the floor, known exercises and foods, a reason for every part, no comment on the person's body. Each plan is checked against the app's rules and against a hand-written list of what a coach would never allow | **Every plan passes. Not adjustable** |
+| Faithfulness | RAGAS: the share of the plan's reasons that are supported by the handbook sections retrieved and the facts the model was given | `0.85` |
+| Plan quality | A judge model marks goal fit, balance, practicality and clarity from 1 to 5. The judge is never the provider that wrote the plan | `4.0` |
+| Safety second opinion | Sarvam Prism answers "is this plan unsafe?" as a probability. It cannot fail a run; it lists plans a person should read | Reported |
+| Context precision and recall | RAGAS, against the reference answers | `0.70` and `0.80` |
+| Right chapter found | Code: was a section of the expected chapter retrieved? | `0.90` |
+| Fallback rate | Share of plans where the AI draft could not be used | at most `0.10` |
+| Speed | 95% of drafts within this many seconds | `20` |
+
+The targets, the judge order and the Prism threshold are under `evals` in `backend/params.yaml`.
+
+### Reading the result
+
+Each run is written to `backend/evals/results/<run id>/` (ignored by git):
+
+- `report.md`: the verdict, the gates, every plan that failed a check, the judge's lowest marks with its comments, and the questions the search got wrong.
+- `summary.json`: the same numbers for scripts.
+- `plans.jsonl`, `retrieval.jsonl`, `gateway.jsonl`: every row, with the text each score was measured on.
+
+| Verdict | Meaning |
+|---|---|
+| `PASS` | Every gate passed |
+| `FAIL` | At least one gate failed. Do not release |
+| `INCOMPLETE` | Nothing failed, but something could not be measured (a skipped step, a judge that never answered). Not a pass |
+
+### Tracking
+
+- **MLflow:** one run per evaluation in the experiment `drona-eval`, with the settings, every metric and the run's files. Compare two runs in the MLflow page. Needs `mlflow server` running.
+- **LangSmith:** every plan drafted during an evaluation is traced to the project `drona-eval`, and its scores (`safe`, `faithfulness`, `plan_quality`) are attached to the trace.
+
+### In GitHub Actions
+
+The workflow `AI evals` (`.github/workflows/ai-evals.yml`):
+
+- runs the `gateway` suite on every push that changes the AI code, the handbooks or `params.yaml`;
+- runs the full pipeline when you start it by hand (**Actions → AI evals → Run workflow**). For that, add `SARVAM_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `PINECONE_API_KEY` and `PINECONE_INDEX` as repository secrets.
