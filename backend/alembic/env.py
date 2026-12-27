@@ -19,6 +19,17 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# The schemas the models live in: the default one (None) and the app's own, such as "chat".
+OUR_SCHEMAS = {table.schema for table in target_metadata.tables.values()}
+
+
+def _is_ours(name: str | None, type_: str, parent_names: dict) -> bool:
+    """Keeps `alembic check` and autogenerate to the app's schemas. Without `include_schemas`
+    they see only the default schema and report every table elsewhere as missing. With it,
+    they would also see the database's other schemas (Supabase has `auth`, `storage` and
+    more) and offer to drop them, so those are left out here."""
+    return name in OUR_SCHEMAS if type_ == "schema" else True
+
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
@@ -39,7 +50,12 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_schemas=True,
+            include_name=_is_ours,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

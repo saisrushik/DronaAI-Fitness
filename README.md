@@ -325,6 +325,7 @@ python -m scripts.reset_data    # wipe all users, coaches, customers and plans
 
 alembic revision --autogenerate -m "message"   # after changing a model
 alembic upgrade head                            # apply migrations
+alembic check                                   # models and migrations agree (CI runs this; run it before pushing a migration)
 
 # Frontend (from frontend/)
 npm run dev
