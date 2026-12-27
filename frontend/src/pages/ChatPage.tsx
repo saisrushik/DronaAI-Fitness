@@ -8,9 +8,14 @@ import { useAuth, type Role } from "../context/AuthContext";
 import { useChat } from "../hooks/useChat";
 import type { ChatSession } from "../lib/chat";
 
+// Kept short: a long placeholder wraps on a phone and makes the empty box tall.
 const PLACEHOLDERS: Record<Role, string> = {
-  coach: "Ask anything. Type @ for a customer, # for the answer language",
-  customer: "Ask about your plan. Type @ for your coach, # for the answer language",
+  coach: "Ask anything",
+  customer: "Ask about your plan",
+};
+const HINTS: Record<Role, string> = {
+  coach: "Type @ to ask about a customer, # to choose the answer language.",
+  customer: "Type @ to mention your coach, # to choose the answer language.",
 };
 
 const SESSION_LIST_ID = "chat-sessions";
@@ -112,6 +117,7 @@ export default function ChatPage() {
           answering={answering}
           disabled={chat.loadingMessages}
           placeholder={PLACEHOLDERS[user.role]}
+          hint={HINTS[user.role]}
           people={chat.people}
           focus={chat.focus}
           onFocusChange={chat.changeFocus}

@@ -13,13 +13,22 @@ from typing import Annotated, TypedDict
 from langchain_core.messages import BaseMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from pydantic import ValidationError
 
-from app.ai.chat.tools import ChatTool
+from app.ai.chat.scope import ChatTool
 from app.ai.gateway.router import LLMGateway
 
 logger = logging.getLogger(__name__)
 
 _FAILED_LOOKUP = "That lookup failed. Answer without it, and say that you could not check."
+
+
+def _rejected(error: ValidationError) -> str:
+    """Tells the model which arguments were wrong, so it can call the tool again."""
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}" for problem in error.errors()
+    )
+    return f"The tool was not run: its arguments were not accepted ({problems})."
 
 
 class ChatState(TypedDict, total=False):
@@ -60,6 +69,8 @@ def build_agent(
                 used.append(call["name"])
                 try:
                     content = str(await chat_tool.tool.ainvoke(call["args"]))
+                except ValidationError as error:
+                    content = _rejected(error)
                 except Exception:  # noqa: BLE001 - one failed lookup must not lose the answer
                     logger.exception("Chat tool %s failed", call["name"])
                     content = _FAILED_LOOKUP

@@ -305,7 +305,7 @@ function RequestDetail({
       )}
 
       {!pending && (
-        <AnswerBlock title="Coach response" at={request.resolved_at}>
+        <AnswerBlock title="Coach answer" at={request.resolved_at}>
           <p className="mt-1 whitespace-pre-line text-slate-800">
             {request.coach_note || <span className="text-slate-500">No note added.</span>}
           </p>

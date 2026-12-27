@@ -25,7 +25,7 @@ from sqlalchemy.orm import joinedload
 from app.ai.chat import service as chat_service
 from app.ai.chat.languages import ENGLISH, tagged_language
 from app.ai.chat.service import ChatAnswer, ChatUnavailable
-from app.ai.chat.tools import ChatScope
+from app.ai.chat.scope import ChatScope
 from app.ai.params import params
 from app.api.deps import get_current_user
 from app.core.rate_limit import CHAT_LIMIT, limiter

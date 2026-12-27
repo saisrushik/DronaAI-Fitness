@@ -42,7 +42,7 @@ const STATUS_LABELS: Record<RequestStatus, string> = {
   pending: "Pending",
   approved: "Approved",
   rejected: "Declined",
-  resolved: "Answered",
+  resolved: "Coach answered",
 };
 
 const STATUS_STYLES: Record<RequestStatus, string> = {

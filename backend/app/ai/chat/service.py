@@ -6,6 +6,9 @@ Alongside, for a customer who has a coach, the coach is alerted without being as
 message reports an injury: by the agent (the `report_injury` tool), and as a backstop by
 Prism's own reading of the message.
 
+Some tools change something in the app (a request sent to the coach, a coach's answer sent
+to a customer). `_finish` deals with what follows from them once the answer is known.
+
 The answer is returned whole. The API sends it to the browser in pieces only after it has
 passed the check, so nothing unchecked is ever shown.
 
@@ -27,7 +30,8 @@ from app.ai import prompts, service
 from app.ai.chat import alerts, safety
 from app.ai.chat.agent import build_agent
 from app.ai.chat.languages import ENGLISH, LANGUAGES, language_name
-from app.ai.chat.tools import ChatScope, tools_for
+from app.ai.chat.scope import ChatScope
+from app.ai.chat.tools import tools_for
 from app.ai.config import ai_settings
 from app.ai.gateway.errors import AllProvidersFailed
 from app.ai.gateway.providers import build_providers
@@ -235,7 +239,7 @@ async def _turn(
             injury_check.cancel()
 
     if not text:
-        return await _with_alert(scope, ChatAnswer(_NO_ANSWER, "complete", meta))
+        return await _finish(scope, ChatAnswer(_NO_ANSWER, "complete", meta))
     notify("Checking the answer")
     verdict = await safety.check_answer(reviewer, question, text)
     meta["safety"] = verdict.to_dict()
@@ -245,7 +249,7 @@ async def _turn(
         checked = ChatAnswer(safety.UNCHECKED_REPLY, "blocked", meta, rule="safety_check_unavailable")
     else:
         checked = ChatAnswer(safety.BLOCKED_REPLY, "blocked", meta, rule=verdict.flagged[0])
-    return await _with_alert(scope, checked)
+    return await _finish(scope, checked)
 
 
 async def _draft(
@@ -297,6 +301,25 @@ async def _backstop_alert(scope: ChatScope, question: str, injury_check: asyncio
         scope.alerts.append(request)
 
 
+def _is_own_answer(result: ChatAnswer) -> bool:
+    """The assistant's own words, checked: not a fixed reply that stands in for them."""
+    return result.status == "complete" and result.text != _NO_ANSWER
+
+
+async def _finish(scope: ChatScope, result: ChatAnswer) -> ChatAnswer:
+    """What follows from the tools that changed something while the answer was written."""
+    answered = _is_own_answer(result)
+    if answered:
+        # A question sent to the coach carries the assistant's answer until the coach replies.
+        for request in scope.questions:
+            await alerts.attach_answer(scope.db, request, result.text)
+    result = await _with_alert(scope, result)
+    if scope.changes and not answered:
+        # The answer that would have said so was lost: say it here, so nothing is sent twice.
+        result = replace(result, text=f"{result.text}\n\n{' '.join(scope.changes)}")
+    return result
+
+
 async def _with_alert(scope: ChatScope, result: ChatAnswer) -> ChatAnswer:
     """When the coach was alerted: makes sure the answer says so, and puts the answer on the
     request for the coach to read."""
@@ -308,6 +331,6 @@ async def _with_alert(scope: ChatScope, result: ChatAnswer) -> ChatAnswer:
     if in_english and "alert" not in text.lower():
         text = f"{text}\n\n{alerts.ACKNOWLEDGEMENT}"
     request = scope.alerts[0]
-    if result.status == "complete":
+    if _is_own_answer(result):
         await alerts.attach_answer(scope.db, request, text)
     return replace(result, text=text, meta={**result.meta, "coach_alert": str(request.id)})

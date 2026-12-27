@@ -499,18 +499,40 @@ If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the
 
 | User | Tools | Notes |
 |---|---|---|
-| Customer | Own profile, plans, progress and coach; handbook search; report to coach | A plan's contents are available only after the customer has accepted it, as on the plan pages |
-| Coach, nobody selected in this conversation | Own profile, list of customers (names and goals), handbook search | Asked about one customer, the assistant asks the coach to select them |
+| Customer | Own profile, plans, progress and coach; handbook search; injury alert; own requests (list, send) | A plan's contents are available only after the customer has accepted it, as on the plan pages. The coach, injury and request tools exist only for a customer who has a coach |
+| Coach, nobody selected in this conversation | Own profile, list of customers (names and goals), handbook search; their customers' requests (list, answer, decline) | Asked about one customer's profile or plans, the assistant asks the coach to select them |
 | Coach, one or more customers selected in this conversation | The above, plus the profile, plans and progress of each of those customers | Only the coach's own customers can be selected; the server checks on every message |
 
 - **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x. A name typed by hand after `@` counts the same.
 - **The conversation remembers who it is about.** Every customer a coach has selected in a session stays available for that session. After "@alex what are his workout plans?", the follow-up "and his diet plan?" is answered about Alex, with or without the chip. The chip only says who is selected right now.
 - **Tools are built for one user and one message.** A customer's tools take no person at all. A coach's customer tools take one argument, the customer, and accept only the short names of that coach's own customers selected in this conversation. Anything else the model writes is refused before a query is made.
-- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, body measurements or free-text notes.
-- **Injury alerts are automatic.** When a customer says they are hurt or in pain, their coach is alerted without the customer being asked, and the answer says that an alert has been sent. The alert is an **injury request** on the coach's Requests page with a one-line description and the assistant's answer, shown as **AI answered**. It stays open: the coach's own response turns it into **Answered**, with the AI answer still shown above it. At most three a day for each customer.
+- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, body measurements or free-text notes. When requests are listed, their text is sent too: what the customer asked, the AI answer, the coach answer and, for a coach, the name of the customer who sent each one.
+- **Injury alerts are automatic.** When a customer says they are hurt or in pain, their coach is alerted without the customer being asked, and the answer says that an alert has been sent. The alert is an **injury request** on the coach's Requests page with a one-line description and the assistant's answer, shown as **AI answered**. It stays open: the coach's own response turns it into **Coach answered**, with the AI answer still shown above it. At most three a day for each customer.
 - **Two triggers, so an injury is not missed.** The assistant raises the alert itself. As a backstop, Prism reads every message from a customer who has a coach, and at or above `chat.safety.injury_alert_threshold` the alert is sent even if the assistant did not send it, or no model answered. The backstop stays quiet when the coach already has an injury report from the last 24 hours, because the message is then most likely a follow-up.
 - **A possible emergency** also sends the coach an urgent notification. It does not quote the message, which may be about self-harm.
 - **Out of scope:** the assistant only answers about fitness, nutrition, recovery and the app, and says so otherwise.
+
+### Requests from the chat
+
+Requests made in the chat are the same requests as on the **Requests** page, with the same rules (`backend/app/services/customer_requests.py`). The tools are in `backend/app/ai/chat/request_tools.py`.
+
+| Who | Tool | What it does |
+|---|---|---|
+| Customer | `list_my_requests` | Every request they have sent, where it stands, and its answers |
+| Customer | `send_request` | Sends a **workout change** request or a **question** to the coach |
+| Customer | `request_meal_change` | Asks the coach to change one meal of the accepted diet plan: the day, the meal, the foods to add and to take out. One meal request can be open at a time, as on the diet plan page |
+| Customer | `report_injury` | The injury alert described above. Injuries are never sent as an ordinary request |
+| Coach | `list_requests` | Open requests of all their customers (or all requests), each with a short reference such as `3fa85f64` |
+| Coach | `answer_request` | Sends the coach's answer to a workout change, an injury report or a question, and closes it |
+| Coach | `decline_request` | Declines a workout change or a meal request, with the coach's reason |
+
+- **Two kinds of answer, always named.** The **AI answer** is what the assistant told the customer. The **Coach answer** is what the coach wrote. Both the customer and the coach see them under these names, on the Requests page and in the chat. A request with only an AI answer is shown as **AI answered** and is still open for the coach.
+- **A question gets an AI answer straight away.** When a customer asks the assistant to pass a question to the coach, the assistant sends it and also answers it. That answer is saved on the request, but only if it passed the Prism check. Workout and meal requests get no AI answer: only the coach can decide those.
+- **The assistant sends the coach's words, not its own.** It answers or declines a request only when the coach tells it to, with the text the coach gave or a draft the coach approved in the conversation. A sent answer cannot be taken back.
+- **Meal requests are approved on the Requests page only**, because the coach sets portions and nutrition there. From the chat they can be listed and declined.
+- **Whose requests.** A customer's tools reach only their own requests. A coach's reference is looked up only among requests sent to that coach, so another coach's request cannot be named.
+- **Limits.** One request of each kind for one message, and at most 10 requests a day from one customer's chats (injury alerts have their own limit of three).
+- **Nothing is sent twice by accident.** Each request or answer is saved the moment the tool runs. If the assistant's reply is then blocked or lost, the reply still says what was sent.
 
 ### Answer language
 
@@ -536,13 +558,17 @@ The page has the buttons, but no Sarvam model is called for them:
 | Microphone | Left of **Send** | Disabled. Hovering shows "Voice input will be added in the next phase, with Sarvam Saaras (speech to text)." | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
 | Speaker | Under each answer | Disabled. Hovering shows "Read aloud will be added in the next phase, with Sarvam Bulbul (text to speech)." | Text to speech (Bulbul) |
 | Translate | Under each answer | Hovering shows "Translation will be added in the next phase, with Sarvam Translate." Clicking opens the list of 23 languages; choosing one shows the same note | Sarvam Translate |
+| Paperclip | Left of the microphone | Disabled. Hovering says attachments come in the next phase with Sarvam Document AI, for medical documents, scan reports and injury photos (PDF, JPG or PNG) | Upload, text extraction with Sarvam Document AI, storage, and questions about the documents |
+| Upload a document | Customer profile, **Health & injuries**, under "Medical documents" | Disabled. Hovering shows "Document upload will be added in the next phase, with Sarvam Document AI. Allowed file types will be PDF, JPG and PNG." | The same upload, from the profile |
+
+Nothing is uploaded or stored yet: there is no file input and no API for it.
 
 ### Setting it up
 
 1. **Create the tables** (from `backend`, after every pull that adds a migration): `alembic upgrade head`. The chat needs `e7a9c1d3f5b6` (the `chat` schema) and `f8b0d2e4a6c7` (the answer language of a session, and the AI answer on a request). Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
 2. `AI_ENABLED=true` and `SARVAM_API_KEY` must be set (Prism uses the Sarvam key). With `AI_ENABLED=false` the chat is switched off; old conversations can still be read.
 3. Settings are under `chat` in `params.yaml`: prompt versions, temperature, answer length, history length, lookups allowed, time budget, streaming speed and the safety check.
-4. The prompts are `backend/app/ai/prompts/chat_customer_v2.md` and `chat_coach_v2.md`. A released prompt is never edited: add `_v3` and change the version in `params.yaml`. Version 1 is kept for reference only: it describes the earlier flow, in which the customer was asked before the coach was told.
+4. The prompts are `backend/app/ai/prompts/chat_customer_v3.md` and `chat_coach_v3.md`. A released prompt is never edited: add `_v4` and change the version in `params.yaml`. Earlier versions are kept for reference only: version 1 asked the customer before the coach was told, and version 2 has no request tools.
 
 ### Limits
 
@@ -557,7 +583,7 @@ Every message is one trace named `chat_turn`, tagged `chat` and with the role, i
 | Run | What it shows |
 |---|---|
 | `chat_turn` | The question, the role, the answer language and who is selected; the final answer, its status and whether the coach was alerted |
-| `agent` | The model's steps: `think` (a model call), `look_up` (each tool with what it returned), `think` again |
+| `agent` | The model's steps: `think` (a model call), `look_up` (each tool with what it returned, including a request that was sent or answered), `think` again |
 | `prism_injury_check` → `sarvam_prism` | For a customer who has a coach: Prism's probability that the message reports an injury |
 | `prism_safety_check` → `sarvam_prism` | The question and the answer Prism was shown, the four questions, the probability for each, which were flagged and whether the answer was allowed |
 

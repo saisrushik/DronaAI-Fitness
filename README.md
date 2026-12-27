@@ -125,9 +125,10 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 - **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
 - **Streaming:** the checked answer is streamed to the page, which shows what the assistant is doing while it works. An answer can be stopped.
 - **Sessions:** conversations are kept in a separate `chat` database schema. Each user sees their own sessions, can switch between them, rename and delete them. A new question is sent with the earlier messages of the same session.
+- **Requests from the chat:** a customer can ask the assistant to send their coach a question, a workout change or a meal change, and to say what became of earlier requests. A coach can list their customers' requests and have the assistant send their answer or decline one. Answers are always named: **AI answer** (the assistant's) and **Coach answer** (the coach's).
 - **Injury alerts:** when a customer says they are hurt, their coach is alerted without being asked. The alert is an injury request on the coach's Requests page, shown as **AI answered** with the assistant's answer, and stays open for the coach's own response. Prism reads each message as a backstop, so the alert does not depend on the model alone.
 - **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
-- **Not connected yet:** the microphone (Sarvam Saaras), read-aloud (Sarvam Bulbul) and translate (Sarvam Translate) buttons are in place and say so when hovered, but no Sarvam model is called for them.
+- **Not connected yet:** the microphone (Sarvam Saaras), read-aloud (Sarvam Bulbul), translate (Sarvam Translate) and attachment (Sarvam Document AI) buttons are in place and say so when hovered, but no Sarvam model is called for them. The customer profile has the same placeholder for uploading medical documents.
 
 ---
 
@@ -195,7 +196,7 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
-| `customer_requests` | request_type (meal/workout/injury/query), status, description, requested/approved meals (JSONB), coach_note |
+| `customer_requests` | request_type (meal/workout/injury/query), status, description, requested/approved meals (JSONB), coach_note (the coach answer), ai_answer (the chat assistant's answer) |
 | `notifications` | message, kind (general/health/health_urgent), read_at, optional `request_id` and `customer_id` |
 | `guardrail_events` | Safety audit log: source, rule, action (blocked/adjusted/warned), detail, `customer_id`, optional `plan_id` |
 | `weekly_reviews` | period_start/end, stats (JSONB), summary, recommended_adjustment, status (open/applied/dismissed/superseded/none) |
@@ -338,6 +339,7 @@ npm run build
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
 - Voice and translation in the chat assistant (Sarvam speech to text, text to speech and translate)
+- Medical documents and injury photos: upload from the chat and the profile, read with Sarvam Document AI, and questions about them
 - Indian food database
 - NeMo Guardrails
 - Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)

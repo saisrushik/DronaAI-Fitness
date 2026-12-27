@@ -1,5 +1,6 @@
 import { useId, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { MAX_MESSAGE_LENGTH, type Person } from "../../lib/chat";
+import { PaperclipIcon } from "../icons";
 import Tooltip from "../Tooltip";
 import { MicIcon, SendIcon, StopIcon } from "./icons";
 import InputChip from "./InputChip";
@@ -18,6 +19,9 @@ const HIDDEN_COPY = `${TEXT_AREA} invisible border border-transparent px-3 py-2 
 // The height of the text box when it holds one line.
 const ONE_LINE = "h-[2.625rem] sm:h-[2.375rem]";
 
+// A button for something that is not available yet. It looks disabled and does nothing.
+const NOT_READY_BUTTON = `grid w-10 shrink-0 cursor-not-allowed place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300 ${ONE_LINE}`;
+
 interface Props {
   value: string;
   onChange: (value: string) => void;
@@ -28,6 +32,8 @@ interface Props {
   /** Sending is not possible right now, for example while a chat is loading. */
   disabled: boolean;
   placeholder: string;
+  /** One line under the text box that says what "@" and "#" do. */
+  hint: string;
   /** People who can be named with "@". */
   people: Person[];
   /** The person the chat is about. */
@@ -47,6 +53,7 @@ export default function ChatInput({
   answering,
   disabled,
   placeholder,
+  hint,
   people,
   focus,
   onFocusChange,
@@ -56,6 +63,7 @@ export default function ChatInput({
 }: Props) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const menuId = useId();
+  const hintId = useId();
   const menu = useTagMenu(textarea, {
     value,
     onChange,
@@ -134,6 +142,7 @@ export default function ChatInput({
             placeholder={placeholder}
             enterKeyHint="send"
             aria-label="Message"
+            aria-describedby={hintId}
             aria-autocomplete="list"
             aria-controls={menu.list ? menuId : undefined}
             aria-activedescendant={menu.list ? tagOptionId(menuId, menu.list.active) : undefined}
@@ -153,16 +162,30 @@ export default function ChatInput({
           </div>
         </div>
 
-        {/* Not connected yet. `aria-disabled` keeps it reachable, so the tooltip can explain why. */}
+        {/* Neither is connected yet. `aria-disabled` keeps them reachable, so the tooltips can
+            explain why. Both tooltips sit above this row, which keeps them inside the card. */}
+        <Tooltip
+          text="Attachments will be added in the next phase, with Sarvam Document AI. You will be able to upload medical documents, scan reports and photos of an injury (PDF, JPG or PNG) and ask questions about them."
+          placement="row-end"
+        >
+          <button
+            type="button"
+            aria-disabled="true"
+            aria-label="Attach a file"
+            className={NOT_READY_BUTTON}
+          >
+            <PaperclipIcon />
+          </button>
+        </Tooltip>
         <Tooltip
           text="Voice input will be added in the next phase, with Sarvam Saaras (speech to text)."
-          align="end"
+          placement="row-end"
         >
           <button
             type="button"
             aria-disabled="true"
             aria-label="Voice input"
-            className={`grid w-10 shrink-0 cursor-not-allowed place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300 ${ONE_LINE}`}
+            className={NOT_READY_BUTTON}
           >
             <MicIcon />
           </button>
@@ -190,6 +213,9 @@ export default function ChatInput({
           </button>
         )}
       </form>
+      <p id={hintId} className="mt-1.5 text-xs text-slate-500">
+        {hint}
+      </p>
     </div>
   );
 }

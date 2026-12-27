@@ -10,17 +10,18 @@ from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy import select
 
 from app.ai import service
-from app.ai.chat import safety
+from app.ai.chat import request_tools, safety
 from app.ai.chat import service as chat_service
 from app.ai.config import ai_settings
 from app.ai.gateway.router import text_of
 from app.api.routes import chat as chat_routes
-from app.db.models import ChatMessage, ChatSession, GuardrailEvent, User
+from app.db.models import ChatMessage, ChatSession, GuardrailEvent, User, WorkoutDietPlan
 from app.services import chat_store
+from app.services.plan_generator import find_meal
 from tests.ai.fakes import FakeChat, FakeRetriever, HttpError, gateway_of, guidance
 from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register, sent_plan
 from tests.test_ai_plans_api import _coach_with_customer
-from tests.test_requests import OTHER_COACH, _as
+from tests.test_requests import OTHER_COACH, _accepted_diet_plan, _as, _submit_meal
 
 SESSIONS = "/api/v1/chat/sessions"
 
@@ -152,7 +153,8 @@ async def test_nothing_personal_but_the_first_name_is_sent_and_tools_cannot_name
         assert private not in everything
     assert assistant.chat.tools == [
         "get_my_profile", "get_my_workout_plan", "get_my_diet_plan", "get_my_progress",
-        "get_my_coach", "report_injury", "search_handbook",
+        "get_my_coach", "report_injury", "list_my_requests", "send_request", "request_meal_change",
+        "search_handbook",
     ]
 
 
@@ -305,6 +307,193 @@ async def test_a_possible_emergency_sends_the_coach_an_urgent_notification_witho
     assert (await client.get(REQUESTS)).json() == []
 
 
+# --- Requests ---
+
+
+def _tool_said(chat: FakeChat) -> str:
+    """What the last tool call returned to the model."""
+    result = chat.calls[-1][-1]
+    assert isinstance(result, ToolMessage)
+    return result.content
+
+
+async def _own_requests(client: AsyncClient) -> dict[str, dict]:
+    """The signed-in user's requests, by type."""
+    return {request["request_type"]: request for request in (await client.get(REQUESTS)).json()}
+
+
+async def test_a_customer_sends_requests_from_the_chat_and_follows_them(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    plan_id, _ = await _accepted_diet_plan(client)
+    session_id = await _new_session(client)
+    async with client.session_factory() as db:
+        plan = await db.get(WorkoutDietPlan, uuid.UUID(plan_id))
+    breakfast = [item["name"] for item in find_meal(plan.content, "Monday", "Breakfast")["items"]]
+
+    # A question goes to the coach, and the assistant's own answer is saved on it.
+    reply = "I have sent your question to your coach. Until they reply: once a day is plenty for now."
+    assistant.chat.script = [
+        _wants("send_request", kind="question", description="Can I train  twice a day?"),
+        AIMessage(content=reply),
+    ]
+    events = await _ask(client, session_id, "Ask my coach if I can train twice a day")
+    assert "Sending your request to your coach" in [d["text"] for n, d in events if n == "status"]
+    question = (await _own_requests(client))["query"]
+    assert (question["description"], question["status"], question["ai_answer"]) == (
+        "Can I train twice a day?", "pending", reply,
+    )
+
+    # A workout change is only passed on: the assistant has no answer to give for the coach.
+    assistant.chat.script = [
+        _wants("send_request", kind="workout_change", description="Please swap squats for leg press"),
+        AIMessage(content="Sent to your coach."),
+    ]
+    await _ask(client, session_id, "Tell my coach I want leg press instead of squats")
+    assert (await _own_requests(client))["workout"]["ai_answer"] is None
+
+    # A meal change names what to add and take out; the request holds the meal as it would be.
+    change = {"day": "Monday", "meal": "Breakfast", "add": ["Masala dosa"]}
+    assistant.chat.script = [_wants("request_meal_change", **change, remove=["Pizza"]), AIMessage(content="Hm.")]
+    await _ask(client, session_id, "Swap the pizza in Monday breakfast for masala dosa")
+    assert _tool_said(assistant.chat).startswith("The meal request was not sent. Pizza is not in that meal. It has: ")
+
+    swap = _wants("request_meal_change", **change, remove=[breakfast[0].upper()], note="South Indian please")
+    assistant.chat.script = [swap, AIMessage(content="Sent to your coach.")]
+    await _ask(client, session_id, "Swap the first one then")
+    meal = (await _own_requests(client))["meal"]
+    assert meal["requested_meals"][0]["items"] == [*breakfast[1:], "Masala dosa"]
+    assert (meal["description"], meal["plan_id"], meal["ai_answer"]) == ("South Indian please", plan_id, None)
+    # One meal request at a time, as on the diet plan page.
+    assistant.chat.script = [swap, AIMessage(content="One is already waiting.")]
+    await _ask(client, session_id, "And again")
+    assert "You already have a meal request waiting for your coach" in _tool_said(assistant.chat)
+
+    # The coach was told about each one, and answers the question in their own words.
+    await _as(client, COACH["email"])
+    notices = [n["message"] for n in (await client.get("/api/v1/notifications")).json()["items"]]
+    for expected in ("asked a question", "requested a workout change", "sent a meal request"):
+        assert f"Test Customer {expected}" in notices
+    await client.post(f"{REQUESTS}/{question['id']}/resolve", json={"note": "Once a day until March."})
+
+    # Asked what became of them, the assistant reads both answers, each under its own name.
+    await _as(client, CUSTOMER["email"])
+    assistant.chat.script = [_wants("list_my_requests"), AIMessage(content="Your coach said once a day.")]
+    await _ask(client, session_id, "Did my coach answer my question?")
+    listed = _tool_said(assistant.chat)
+    assert f"Request {question['id'][:8]}: question, raised" in listed and "answered by the coach." in listed
+    assert f"  AI answer: {reply}" in listed and "  Coach answer: Once a day until March." in listed
+    assert "workout change request, raised" in listed and "meal request, raised" in listed
+    assert f"Wants Monday Breakfast to be: {', '.join([*breakfast[1:], 'Masala dosa'])}" in listed
+    assert "Test Customer" not in listed  # their own list does not need their name
+
+
+async def test_what_was_sent_is_still_said_when_the_answer_is_not_shown(
+    client: AsyncClient, assistant: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _customer_with_accepted_plan(client)
+    assistant.reviewer.by_question = {"medical_advice": 0.9}
+    assistant.chat.script = [
+        _wants("send_request", kind="question", description="Which painkiller should I take?"),
+        _wants("send_request", kind="question", description="Which painkiller should I take?"),
+        AIMessage(content="Sent. Meanwhile take two tablets before training."),
+    ]
+    events = await _ask(client, await _new_session(client), "Ask my coach which painkiller to take")
+
+    question = (await _own_requests(client))["query"]  # sent once, though the model asked twice
+    assert _answer(events) == (
+        f"{safety.BLOCKED_REPLY}\n\nYour question was sent to your coach (request {question['id'][:8]})."
+    )
+    assert question["ai_answer"] is None  # a blocked answer is not kept as the AI answer
+
+    # The chat stops sending once the day's requests are used up.
+    monkeypatch.setattr(request_tools, "REQUESTS_PER_DAY", 1)
+    assistant.chat.script = [
+        _wants("send_request", kind="workout_change", description="More core work please"),
+        AIMessage(content="It could not be sent today."),
+    ]
+    await _ask(client, await _new_session(client), "Ask my coach for more core work")
+    assert "No more requests can be sent from the chat today" in _tool_said(assistant.chat)
+    assert list(await _own_requests(client)) == ["query"]
+
+    # Without a coach there is nobody to send to, so the tools are not offered.
+    await register(client, {**CUSTOMER, "email": "alone@test.com"})
+    await _as(client, "alone@test.com")
+    await _ask(client, await _new_session(client), "Ask my coach something")
+    assert "send_request" not in assistant.chat.tools and "list_my_requests" not in assistant.chat.tools
+
+
+async def test_a_coach_follows_answers_and_declines_requests_from_the_chat(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    plan_id, _ = await _accepted_diet_plan(client)
+    for kind, text in (("query", "How long should I rest between sets?"), ("workout", "Fewer leg days please")):
+        await client.post(REQUESTS, json={"request_type": kind, "description": text})
+    await _submit_meal(client, plan_id)
+    mine = await _own_requests(client)
+    question, workout, meal = (mine[kind]["id"][:8] for kind in ("query", "workout", "meal"))
+
+    await _as(client, COACH["email"])
+    session_id = await _new_session(client)
+    assistant.chat.script = [_wants("list_requests"), AIMessage(content="Three are waiting.")]
+    await _ask(client, session_id, "Do I have any pending requests?")
+    listed = _tool_said(assistant.chat)
+    for reference, label in ((question, "question"), (workout, "workout change request"), (meal, "meal request")):
+        assert f"Request {reference}: {label} from Test Customer, raised" in listed
+    assert listed.count("waiting for the coach.") == 3 and "Asked: Fewer leg days please" in listed
+
+    # The coach's words are sent as the coach answer and the request is closed.
+    answer = _wants("answer_request", reference=f"#{question}", answer="Two minutes on heavy sets.")
+    assistant.chat.script = [answer, AIMessage(content="Sent to Test Customer.")]
+    await _ask(client, session_id, f"Answer {question}: Two minutes on heavy sets.")
+    assert "They see it as the coach answer" in _tool_said(assistant.chat)
+    # It cannot be answered twice, a meal is approved on the page, and an empty answer is refused.
+    assistant.chat.script = [answer, AIMessage(content="It was already answered.")]
+    await _ask(client, session_id, "Send it again")
+    assert _tool_said(assistant.chat) == "The answer was not sent. This request was already reviewed"
+    assistant.chat.script = [_wants("answer_request", reference=meal, answer="Fine by me."), AIMessage(content="No.")]
+    await _ask(client, session_id, "Approve the meal one")
+    assert "cannot be approved from the chat" in _tool_said(assistant.chat)
+    assistant.chat.script = [_wants("answer_request", reference=workout, answer=""), AIMessage(content="No.")]
+    await _ask(client, session_id, "Answer the workout one")
+    assert _tool_said(assistant.chat).startswith("The tool was not run: its arguments were not accepted (answer:")
+
+    assistant.chat.script = [
+        _wants("decline_request", reference=workout, reason="Legs are your weak point."),
+        AIMessage(content="Declined."),
+    ]
+    await _ask(client, session_id, "Decline the workout one, legs are their weak point")
+    after = await _own_requests(client)
+    assert (after["query"]["status"], after["query"]["coach_note"]) == ("resolved", "Two minutes on heavy sets.")
+    assert (after["workout"]["status"], after["workout"]["coach_note"]) == ("rejected", "Legs are your weak point.")
+    assert after["meal"]["status"] == "pending"
+    assistant.chat.script = [_wants("list_requests"), AIMessage(content="One.")]
+    await _ask(client, session_id, "What is left?")
+    assert _tool_said(assistant.chat).startswith(f"Request {meal}: meal request from Test Customer")
+    assert question not in _tool_said(assistant.chat)
+
+    # Another coach can neither see these requests nor act on one by its reference.
+    await register(client, OTHER_COACH)
+    await _as(client, OTHER_COACH["email"])
+    theirs = await _new_session(client)
+    assistant.chat.script = [_wants("list_requests", show="all"), AIMessage(content="None.")]
+    await _ask(client, theirs, "Any requests?")
+    assert _tool_said(assistant.chat) == "There are no requests."
+    assistant.chat.script = [_wants("decline_request", reference=meal), AIMessage(content="No.")]
+    await _ask(client, theirs, "Decline it")
+    assert _tool_said(assistant.chat).startswith("The request was not declined. No request has that reference.")
+
+    # The customer is told, and the assistant shows them the coach's answer as the coach's.
+    await _as(client, CUSTOMER["email"])
+    notices = [n["message"] for n in (await client.get("/api/v1/notifications")).json()["items"]]
+    assert "Test Coach responded to your question" in notices
+    assert "Test Coach declined your workout change request" in notices
+    assistant.chat.script = [_wants("list_my_requests"), AIMessage(content="Two minutes.")]
+    await _ask(client, await _new_session(client), "What did my coach say about rest?")
+    assert "  Coach answer: Two minutes on heavy sets." in _tool_said(assistant.chat)
+    assert "declined by the coach." in _tool_said(assistant.chat) and "AI answer" not in _tool_said(assistant.chat)
+
+
 # --- Who a coach and a customer may ask about ---
 
 
@@ -318,7 +507,10 @@ async def test_a_coach_reads_a_customer_only_after_selecting_one_of_their_own(
 
     # Nobody selected: no tool can read a customer.
     await _ask(client, session_id, "How is Test doing?")
-    assert assistant.chat.tools == ["get_my_coach_profile", "list_my_customers", "search_handbook"]
+    assert assistant.chat.tools == [
+        "get_my_coach_profile", "list_my_customers",
+        "list_requests", "answer_request", "decline_request", "search_handbook",
+    ]
     assert "No customer has been selected" in _sent_to_model(assistant.chat)[0]
 
     assistant.chat.script = [_wants("get_customer_profile", customer="test"), AIMessage(content="He trains four days a week.")]
@@ -360,7 +552,7 @@ async def test_a_follow_up_is_still_about_the_customer_after_the_mention_is_remo
     # The tool accepts only the customers selected in this conversation.
     assistant.chat.script = [_wants("get_customer_profile", customer="someone-else"), AIMessage(content="I could not check.")]
     await _ask(client, session_id, "and the other one?")
-    assert assistant.chat.calls[-1][-1].content.startswith("That lookup failed")
+    assert "its arguments were not accepted (customer: Input should be 'test')" in _tool_said(assistant.chat)
 
     # A name typed by hand after @ selects that customer, like choosing them from the menu.
     typed = await _ask(client, await _new_session(client), "what does @Test eat?")

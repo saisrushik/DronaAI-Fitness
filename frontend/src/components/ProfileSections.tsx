@@ -18,6 +18,7 @@ import {
   type Option,
 } from "../lib/profileOptions";
 import { unitLabel, useUnitSystem } from "../lib/units";
+import MedicalDocuments from "./MedicalDocuments";
 import { HeightInput, MeasureInput } from "./UnitInputs";
 
 const MAX_INJURIES = 20;
@@ -456,6 +457,8 @@ export function HealthSection({ draft, update }: SectionProps) {
           + Add injury
         </button>
       </Field>
+
+      <MedicalDocuments />
     </div>
   );
 }

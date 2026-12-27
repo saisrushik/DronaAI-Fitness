@@ -12,10 +12,25 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.context import build_context
-from app.db.models import BodyMeasurement, Coach, Customer, ProgressLog, User, WorkoutDietPlan
+from app.db.models import (
+    BodyMeasurement,
+    Coach,
+    Customer,
+    CustomerRequest,
+    ProgressLog,
+    User,
+    WorkoutDietPlan,
+)
+from app.services.customer_requests import LABELS
 from app.services.metrics import metrics_for
 
 NO_COACH = "This customer has no coach at the moment."
+REQUESTS_SHOWN = 15
+_CLOSED = {
+    "approved": "approved by the coach",
+    "rejected": "declined by the coach",
+    "resolved": "answered by the coach",
+}
 _EXPLANATIONS = (
     ("Overview", "rationale"),
     ("Warm-up", "warm_up"),
@@ -237,3 +252,43 @@ async def customers_text(db: AsyncSession, coach: Coach) -> str:
         + ("" if completed else ", profile not completed")
         for first, last, goal, completed in rows
     )
+
+
+def request_reference(request: CustomerRequest) -> str:
+    """A short name for a request, so it can be pointed at in a conversation."""
+    return request.id.hex[:8]
+
+
+def _request_status(request: CustomerRequest) -> str:
+    if request.status != "pending":
+        return _CLOSED[request.status]
+    return "AI answered, waiting for the coach" if request.ai_answer else "waiting for the coach"
+
+
+def _request_lines(request: CustomerRequest, for_coach: bool) -> list[str]:
+    sender = f" from {request.customer.user.full_name}" if for_coach else ""
+    lines = [
+        f"Request {request_reference(request)}: {LABELS[request.request_type]}{sender}, "
+        f"raised {request.created_at:%d %B %Y}, {_request_status(request)}."
+    ]
+    if request.description:
+        lines.append(f"  Asked: {request.description}")
+    for meal in request.requested_meals or []:
+        lines.append(f"  Wants {meal['day']} {meal['session']} to be: {', '.join(meal['items'])}")
+    # The two kinds of answer are always named, so nobody mistakes one for the other.
+    if request.ai_answer:
+        lines.append(f"  AI answer: {request.ai_answer}")
+    if request.coach_note:
+        lines.append(f"  Coach answer: {request.coach_note}")
+    return lines
+
+
+def requests_text(requests: list[CustomerRequest], for_coach: bool) -> str:
+    """Requests as text, newest first: what was asked, where it stands, and each answer."""
+    if not requests:
+        return "There are no requests."
+    shown = requests[:REQUESTS_SHOWN]
+    lines = [line for request in shown for line in _request_lines(request, for_coach)]
+    if len(requests) > len(shown):
+        lines.append(f"({len(requests) - len(shown)} older requests are not shown.)")
+    return "\n".join(lines)
