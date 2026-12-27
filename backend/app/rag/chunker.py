@@ -1,14 +1,26 @@
-"""Splits a chapter into chunks, one per `##` or `###` block, so each can be found on its own."""
+"""Splits a chapter into chunks of a fixed size by recursive character splitting.
+
+The text is cut at the largest natural break that keeps a chunk within `chunk_size_chars`:
+a blank line first, then a line break, then a space. Neighbouring chunks share
+`chunk_overlap_chars` characters, so a sentence cut at a boundary is whole in one of them.
+
+Each chunk also records the handbook section most of it lies in. That is not part of the
+text that is embedded; it labels the chunk in a prompt and in a trace.
+"""
 
 import hashlib
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.ai.params import KnowledgeBaseParams, params
 from app.rag.loader import Chapter
 
 TAG_KEYS = {"goal", "level", "location", "body_part", "condition", "diet", "allergen", "topic"}
 _TAGS_LINE = re.compile(r"^Tags:\s*(.+)$", re.IGNORECASE)
+_HEADING = re.compile(r"^(#{2,3}) +(.+)$")
 
 
 @dataclass(frozen=True)
@@ -18,7 +30,7 @@ class Chunk:
     chapter: int
     chapter_title: str
     heading: str  # "Chapter title > Section > Subsection"
-    text: str  # what gets embedded: the heading line plus the block
+    text: str  # what gets embedded
     tags: list[str] = field(default_factory=list)  # "key=value"
 
     def metadata(self, review_status: str) -> dict:
@@ -31,6 +43,13 @@ class Chunk:
             "review_status": review_status,
             "text": self.text,
         }
+
+
+@dataclass
+class _Section:
+    start: int  # where the section begins in the text that is split
+    path: tuple[str, ...]  # headings below the chapter title
+    tags: list[str] = field(default_factory=list)
 
 
 def parse_tags(line: str) -> list[str]:
@@ -46,80 +65,55 @@ def parse_tags(line: str) -> list[str]:
     return tags
 
 
-def _blocks(body: str) -> list[tuple[list[str], list[str]]]:
-    """(heading path below the chapter title, lines) for each `#`, `##` or `###` block."""
-    blocks: list[tuple[list[str], list[str]]] = []
-    section = subsection = ""
-    lines: list[str] = []
-
-    def flush() -> None:
-        if any(line.strip() for line in lines):
-            blocks.append(([h for h in (section, subsection) if h], list(lines)))
-        lines.clear()
-
+def _text_and_sections(body: str) -> tuple[str, list[_Section]]:
+    """The chapter text without its `Tags:` lines (they are labels, not content), and where
+    each `##` or `###` section starts in that text."""
+    kept: list[str] = []
+    sections = [_Section(0, ())]
+    section, offset = "", 0
     for line in body.splitlines():
-        if line.startswith("### "):
-            flush()
-            subsection = line[4:].strip()
-        elif line.startswith("## "):
-            flush()
-            section, subsection = line[3:].strip(), ""
-        elif line.startswith("# "):
-            flush()
-        else:
-            lines.append(line)
-    flush()
-    return blocks
-
-
-def _split(text: str, sizes: KnowledgeBaseParams) -> list[str]:
-    """Keeps a block whole if it is short enough, otherwise groups its paragraphs."""
-    if len(text.split()) <= sizes.chunk_max_words:
-        return [text]
-    parts, current, words = [], [], 0
-    for paragraph in re.split(r"\n\s*\n", text):
-        count = len(paragraph.split())
-        if current and words + count > sizes.chunk_target_words:
-            parts.append("\n\n".join(current))
-            current, words = [], 0
-        current.append(paragraph)
-        words += count
-    if current:
-        parts.append("\n\n".join(current))
-    return parts
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "intro"
+        if _TAGS_LINE.match(line.strip()):
+            sections[-1].tags += parse_tags(line)
+            continue
+        heading = _HEADING.match(line)
+        if heading:
+            title = heading.group(2).strip()
+            if len(heading.group(1)) == 2:
+                section = title
+                sections.append(_Section(offset, (section,)))
+            else:
+                sections.append(_Section(offset, tuple(h for h in (section, title) if h)))
+        kept.append(line)
+        offset += len(line) + 1
+    return "\n".join(kept), sections
 
 
 def chunk_chapter(chapter: Chapter, sizes: KnowledgeBaseParams = params.knowledge_base) -> list[Chunk]:
-    """Chunk sizes come from params.yaml. A block shorter than `chunk_min_words` (a heading
-    with one line) is not worth a vector."""
+    """The chunk size and overlap come from params.yaml."""
+    text, sections = _text_and_sections(chapter.body)
+    starts = [section.start for section in sections]
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=sizes.chunk_size_chars,
+        chunk_overlap=sizes.chunk_overlap_chars,
+        add_start_index=True,
+    )
     chunks: list[Chunk] = []
-    seen: set[str] = set()
-    for path, lines in _blocks(chapter.body):
-        tags = [tag for line in lines for tag in parse_tags(line)]
-        body = "\n".join(line for line in lines if not _TAGS_LINE.match(line.strip())).strip()
-        if len(body.split()) < sizes.chunk_min_words:
-            continue
-        heading = " > ".join([chapter.title, *path])
-        for part_number, part in enumerate(_split(body, sizes), start=1):
-            text = f"{heading}\n\n{part.strip()}"
-            digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
-            chunk_id = f"{chapter.kb}-{chapter.number:02d}-{_slug(path[-1] if path else '')}-{part_number}-{digest}"
-            if chunk_id in seen:
-                continue
-            seen.add(chunk_id)
-            chunks.append(
-                Chunk(
-                    id=chunk_id,
-                    kb=chapter.kb,
-                    chapter=chapter.number,
-                    chapter_title=chapter.title,
-                    heading=heading,
-                    text=text,
-                    tags=tags,
-                )
+    for number, piece in enumerate(splitter.create_documents([text]), start=1):
+        content = piece.page_content
+        # A chunk often opens with the overlap from the section before, so it is labelled
+        # with the section its middle lies in.
+        middle = piece.metadata["start_index"] + len(content) // 2
+        section = sections[bisect_right(starts, middle) - 1]
+        digest = hashlib.sha1(content.encode("utf-8")).hexdigest()[:10]
+        chunks.append(
+            Chunk(
+                id=f"{chapter.kb}-{chapter.number:02d}-{number:03d}-{digest}",
+                kb=chapter.kb,
+                chapter=chapter.number,
+                chapter_title=chapter.title,
+                heading=" > ".join([chapter.title, *section.path]),
+                text=content,
+                tags=list(section.tags),
             )
+        )
     return chunks

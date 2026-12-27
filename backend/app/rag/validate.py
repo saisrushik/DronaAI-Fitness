@@ -84,9 +84,10 @@ def validate_kb(kb: str) -> Report:
         chunks = chunk_chapter(chapter)
         report.chunks += len(chunks)
         report.words += len(chapter.body.split())
-        long = [c.heading for c in chunks if len(c.text.split()) > params.knowledge_base.chunk_max_words + 40]
+        long = [c for c in chunks if len(c.text) > params.knowledge_base.chunk_size_chars]
         if long:
-            report.warnings.append(f"{chapter.path.name}: {len(long)} very long block(s)")
+            # Only a single unbroken run of characters longer than a chunk can cause this.
+            report.warnings.append(f"{chapter.path.name}: {len(long)} chunk(s) over the chunk size")
     report.chapters = len(chapters)
 
     missing = sorted(required_entries(kb) - entries)

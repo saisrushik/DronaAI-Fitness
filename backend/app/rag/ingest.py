@@ -124,8 +124,9 @@ def _log_to_mlflow(result: IngestResult, settings: AISettings) -> None:
                     "namespace": result.namespace,
                     "embedding_model": params.embeddings.model,
                     "embedding_dimensions": params.embeddings.dimensions,
-                    "chunk_target_words": params.knowledge_base.chunk_target_words,
-                    "chunk_max_words": params.knowledge_base.chunk_max_words,
+                    "chunking": "recursive character splitting",
+                    "chunk_size_chars": params.knowledge_base.chunk_size_chars,
+                    "chunk_overlap_chars": params.knowledge_base.chunk_overlap_chars,
                 }
             )
             mlflow.log_metrics(

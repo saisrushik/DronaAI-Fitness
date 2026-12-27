@@ -42,6 +42,10 @@ class Match:
 class VectorStore(Protocol):
     def query(self, namespace: str, vector: list[float], top_k: int, where: dict | None) -> list[Match]: ...
 
+    def existing_ids(self, namespace: str) -> set[str]: ...
+
+    def fetch_metadata(self, namespace: str, ids: list[str]) -> dict[str, dict]: ...
+
 
 class PineconeStore:
     def __init__(
