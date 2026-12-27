@@ -1,7 +1,12 @@
-"""LLM gateway: tries each provider in order and returns a validated object.
+"""LLM gateway: tries each provider in order until one gives a usable answer.
 
-The gateway guarantees a well-formed answer. Whether the answer is a *safe plan* is decided
-by the plan workflow, not here.
+Two kinds of call share the same failover, retries, time budget and circuit breakers:
+- `generate`: an object that matches a schema (plan drafts, judges);
+- `converse`: one turn of a conversation in which the model may ask for tools (the chat
+  assistant).
+
+The gateway guarantees a well-formed answer. Whether the answer is *safe* is decided by the
+caller: the plan workflow or the chat service.
 """
 
 import asyncio
@@ -29,6 +34,8 @@ from app.ai.gateway.providers import Provider
 from app.ai.params import CircuitBreakerParams, params
 
 T = TypeVar("T", bound=BaseModel)
+# Calls one provider: (provider, messages) -> (the answer, the provider's raw message).
+ProviderCall = Callable[[Provider, list[BaseMessage]], Awaitable[tuple[Any, Any]]]
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -57,7 +64,7 @@ class GatewayMeta:
         return asdict(self)
 
 
-def _text_of(message: Any) -> str:
+def text_of(message: Any) -> str:
     content = getattr(message, "content", message)
     if isinstance(content, list):
         content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
@@ -122,6 +129,41 @@ class LLMGateway:
         `budget_seconds` shortens the time allowed for this call, so a caller that makes
         several calls for one request can keep the whole request inside one limit.
         """
+
+        async def call(provider: Provider, sent: list[BaseMessage]) -> tuple[T, Any]:
+            return await self._call(provider, sent, schema)
+
+        return await self._first_answer(call, messages, budget_seconds, correct_bad_output=True)
+
+    async def converse(
+        self,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[Any],
+        budget_seconds: float | None = None,
+    ) -> tuple[AIMessage, GatewayMeta]:
+        """One turn of a conversation. The returned message is either the answer, or the
+        tool calls the model wants run before it answers (`message.tool_calls`).
+
+        `tools` are LangChain tools. They are only described to the model here; running
+        them is the caller's job.
+        """
+
+        async def call(provider: Provider, sent: list[BaseMessage]) -> tuple[AIMessage, Any]:
+            chat = provider.chat.bind_tools(list(tools)) if tools else provider.chat
+            reply = await chat.ainvoke(sent)
+            if not getattr(reply, "tool_calls", None) and not text_of(reply).strip():
+                raise BadOutput("The model returned neither an answer nor a tool call")
+            return reply, reply
+
+        return await self._first_answer(call, messages, budget_seconds, correct_bad_output=False)
+
+    async def _first_answer(
+        self,
+        call: ProviderCall,
+        messages: Sequence[BaseMessage],
+        budget_seconds: float | None,
+        correct_bad_output: bool,
+    ) -> tuple[Any, GatewayMeta]:
         meta = GatewayMeta()
         started = self._clock()
         budget = self._budget if budget_seconds is None else min(self._budget, budget_seconds)
@@ -134,7 +176,9 @@ class LLMGateway:
                 )
                 continue
 
-            result = await self._try_provider(provider, list(messages), schema, meta, started, budget)
+            result = await self._try_provider(
+                provider, list(messages), call, meta, started, budget, correct_bad_output
+            )
             if result is not None:
                 breaker.record_success()
                 parsed, raw = result
@@ -152,11 +196,12 @@ class LLMGateway:
         self,
         provider: Provider,
         messages: list[BaseMessage],
-        schema: type[T],
+        call: ProviderCall,
         meta: GatewayMeta,
         started: float,
         budget: float,
-    ) -> tuple[T, Any] | None:
+        correct_bad_output: bool,
+    ) -> tuple[Any, Any] | None:
         breaker = self._breakers[provider.name]
         for attempt_number in range(self._tries):
             remaining = budget - (self._clock() - started)
@@ -169,7 +214,7 @@ class LLMGateway:
             call_started = self._clock()
             try:
                 parsed, raw = await asyncio.wait_for(
-                    self._call(provider, messages, schema), min(self._timeout, remaining)
+                    call(provider, messages), min(self._timeout, remaining)
                 )
             except Exception as exc:  # noqa: BLE001 - every provider failure is handled here
                 kind = classify(exc)
@@ -196,7 +241,7 @@ class LLMGateway:
                 breaker.record_failure()
                 if attempt_number + 1 >= self._tries or breaker.is_open:
                     return None
-                if kind is FailureKind.BAD_OUTPUT:
+                if kind is FailureKind.BAD_OUTPUT and correct_bad_output:
                     messages = [*messages, *self._repair_messages(exc)]
                 else:
                     await self._sleep(0.5 + random.random())
@@ -232,7 +277,7 @@ class LLMGateway:
             structured = provider.chat.with_structured_output(schema, include_raw=True, **options)
         except NotImplementedError:
             raw = await provider.chat.ainvoke(messages)
-            return parse_json_answer(_text_of(raw), schema), raw
+            return parse_json_answer(text_of(raw), schema), raw
 
         result = await structured.ainvoke(messages)
         raw, parsed = result.get("raw"), result.get("parsed")
@@ -243,5 +288,5 @@ class LLMGateway:
                 raise BadOutput(f"The answer did not match the expected format: {exc}") from exc
         if parsed is None:
             # Some models return the JSON as plain text instead of through the structured channel.
-            parsed = parse_json_answer(_text_of(raw), schema)
+            parsed = parse_json_answer(text_of(raw), schema)
         return parsed, raw

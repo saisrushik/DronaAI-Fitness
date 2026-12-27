@@ -1,51 +1,123 @@
-import { APP_NAME } from "../config/brand";
+import { useState } from "react";
+import ChatInput from "../components/chat/ChatInput";
+import EmptyState from "../components/chat/EmptyState";
+import { ChatsIcon } from "../components/chat/icons";
+import MessageList from "../components/chat/MessageList";
+import SessionList from "../components/chat/SessionList";
+import { useAuth, type Role } from "../context/AuthContext";
+import { useChat } from "../hooks/useChat";
+import type { ChatSession } from "../lib/chat";
 
-const suggestions = [
-  "Swap barbell squats for a knee-friendly alternative",
-  "Is my protein target high enough?",
-  "Check my deadlift form cues",
-  "I missed two workouts — what now?",
-];
+const PLACEHOLDERS: Record<Role, string> = {
+  coach: "Ask anything. Type @ to ask about one of your customers",
+  customer: "Ask about your plan. Type @ to ask about your coach",
+};
+
+const SESSION_LIST_ID = "chat-sessions";
 
 export default function ChatPage() {
+  const { user } = useAuth();
+  const chat = useChat();
+  const [draft, setDraft] = useState("");
+  // Small screens only: the list of chats opens as a panel over the conversation.
+  const [listOpen, setListOpen] = useState(false);
+
+  if (!user) return null;
+
+  const title = chat.sessions.find((session) => session.id === chat.activeId)?.title ?? "New chat";
+  const answering = chat.answer !== null;
+  const empty = chat.messages.length === 0 && !answering;
+
+  const sendDraft = async () => {
+    const text = draft;
+    setDraft("");
+    const saved = await chat.send(text);
+    // Nothing was saved, so hand the text back unless something new has been typed since.
+    if (!saved) setDraft((current) => current || text);
+  };
+
+  const openSession = (session: ChatSession) => {
+    setListOpen(false);
+    void chat.open(session);
+  };
+
+  const startNew = () => {
+    setListOpen(false);
+    chat.startNew();
+  };
+
+  const conversation = () => {
+    if (chat.loadingMessages) {
+      return (
+        <p className="grid flex-1 place-items-center text-sm text-slate-500">Loading messages…</p>
+      );
+    }
+    if (!empty) return <MessageList messages={chat.messages} answer={chat.answer} />;
+    // When the assistant is not available there is nothing to suggest.
+    if (chat.notice) return <div className="flex-1" />;
+    return <EmptyState firstName={user.first_name} role={user.role} onPick={chat.send} />;
+  };
+
   return (
-    <div className="space-y-6">
-      <header>
-        <h1 className="text-2xl font-bold sm:text-3xl">Chat Assistant</h1>
-        <p className="mt-1 text-slate-600">
-          Ask about form, swaps, nutrition or motivation — your plan and profile are the context.
-        </p>
-      </header>
+    // Sized to the screen below the navbar, so only the messages scroll and not the whole window.
+    <div className="card relative flex h-[calc(100dvh-7rem)] min-h-[26rem] overflow-hidden p-0 sm:h-[calc(100dvh-8rem)] sm:p-0">
+      <SessionList
+        id={SESSION_LIST_ID}
+        sessions={chat.sessions}
+        activeId={chat.activeId}
+        loading={chat.loadingSessions}
+        open={listOpen}
+        onClose={() => setListOpen(false)}
+        onNew={startNew}
+        onSelect={openSession}
+        onRename={chat.rename}
+        onDelete={chat.remove}
+      />
 
-      <div className="card flex h-[65dvh] min-h-[22rem] flex-col sm:h-[32rem]">
-        <div className="flex-1 space-y-4 overflow-y-auto pr-1">
-          <div className="flex justify-start">
-            <p className="max-w-[85%] rounded-2xl rounded-tl-sm bg-slate-100 px-4 py-2 text-sm sm:max-w-md">
-              Hi! I&apos;m your {APP_NAME} assistant. Once the AI layer is connected I&apos;ll
-              answer questions about your workouts and meals.
-            </p>
-          </div>
-        </div>
-
-        <div className="-mx-1 mt-4 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible">
-          {suggestions.map((text) => (
-            <button key={text} className="btn-secondary shrink-0 text-xs" disabled>
-              {text}
-            </button>
-          ))}
-        </div>
-
-        <form className="mt-4 flex gap-2">
-          <input className="input" placeholder="Ask anything about your plan…" disabled />
-          <button type="submit" className="btn-primary shrink-0" disabled>
-            Send
+      {/* While the list covers it on a small screen, the conversation is also hidden from the keyboard. */}
+      <section className={`flex min-w-0 flex-1 flex-col ${listOpen ? "invisible md:visible" : ""}`}>
+        <header className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
+          <button
+            type="button"
+            className="btn-secondary btn-sm shrink-0 md:hidden"
+            onClick={() => setListOpen(true)}
+            aria-expanded={listOpen}
+            aria-controls={SESSION_LIST_ID}
+          >
+            <ChatsIcon className="h-4 w-4" />
+            Chats
           </button>
-        </form>
-      </div>
+          <div className="min-w-0">
+            <h1 className="font-semibold leading-tight text-slate-900">Chat Assistant</h1>
+            <p className="truncate text-xs text-slate-500">{title}</p>
+          </div>
+        </header>
 
-      <p className="text-center text-sm text-slate-500">
-        Chat components will be wired up when the AI agent layer is implemented.
-      </p>
+        {chat.notice && (
+          <p
+            role="status"
+            className="mx-4 mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
+          >
+            {chat.notice}
+          </p>
+        )}
+
+        {conversation()}
+
+        <ChatInput
+          value={draft}
+          onChange={setDraft}
+          onSend={sendDraft}
+          onStop={chat.stop}
+          answering={answering}
+          disabled={chat.loadingMessages}
+          placeholder={PLACEHOLDERS[user.role]}
+          people={chat.people}
+          focus={chat.focus}
+          onFocusChange={chat.changeFocus}
+          error={chat.error}
+        />
+      </section>
     </div>
   );
 }

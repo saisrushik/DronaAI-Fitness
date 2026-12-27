@@ -1,0 +1,239 @@
+"""What the assistant's tools return: facts from the database, as short plain text.
+
+Allowlist, like `app.ai.context`: a value reaches an AI provider only if it is written out
+here. No email, phone, date of birth, share code, IDs or free-text notes. Body measurements
+are sent as derived values (BMI, weight change), never as the measurements themselves.
+"""
+
+import json
+from datetime import date, datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.context import build_context
+from app.db.models import BodyMeasurement, Coach, Customer, ProgressLog, User, WorkoutDietPlan
+from app.services.metrics import metrics_for
+
+NO_COACH = "This customer has no coach at the moment."
+_EXPLANATIONS = (
+    ("Overview", "rationale"),
+    ("Warm-up", "warm_up"),
+    ("Cool-down", "cool_down"),
+    ("Progression", "progression"),
+)
+
+
+def profile_text(customer: Customer) -> str:
+    """The profile as the plan writer sees it, plus the daily targets the app worked out."""
+    facts: dict = build_context(customer).model_dump()
+    if customer.weight_kg and customer.height_cm and customer.age is not None:
+        metrics = metrics_for(customer)
+        facts["daily_targets"] = {
+            "calories": metrics["target_calories"],
+            **metrics["macros"],
+            "maintenance_calories": metrics["tdee"],
+            "expected_weekly_weight_change_kg": metrics["calorie_breakdown"]["expected_weekly_change_kg"],
+        }
+    else:
+        facts["daily_targets"] = "not available: the profile is incomplete"
+    return json.dumps(facts, indent=1)
+
+
+async def latest_plan(
+    db: AsyncSession, customer_id: object, plan_type: str, status: str = "sent"
+) -> WorkoutDietPlan | None:
+    return await db.scalar(
+        select(WorkoutDietPlan)
+        .where(
+            WorkoutDietPlan.customer_id == customer_id,
+            WorkoutDietPlan.plan_type == plan_type,
+            WorkoutDietPlan.status == status,
+        )
+        .order_by(WorkoutDietPlan.newest_first())
+        .limit(1)
+    )
+
+
+def _workout_text(content: dict) -> str:
+    lines = [f"{label}: {content[key]}" for label, key in _EXPLANATIONS if content.get(key)]
+    for day in content.get("days", []):
+        exercises = "; ".join(
+            f"{e['name']} {e['sets']} x {e['reps']}" + (f" ({e['note']})" if e.get("note") else "")
+            for e in day.get("exercises", [])
+        )
+        lines.append(f"{day['day']} ({day.get('focus', '')}): {exercises}")
+        if day.get("rationale"):
+            lines.append(f"  Why: {day['rationale']}")
+    if content.get("notes"):
+        lines.append(f"Notes: {content['notes']}")
+    return "\n".join(lines)
+
+
+def _diet_text(content: dict) -> str:
+    targets, average = content["targets"], content.get("daily_average", {})
+    lines = [
+        f"Daily target: {targets['target_calories']} kcal, {targets['protein_g']} g protein, "
+        f"{targets['carbs_g']} g carbohydrate, {targets['fat_g']} g fat.",
+        f"The menu averages {average.get('calories', '?')} kcal and "
+        f"{average.get('protein_g', '?')} g protein a day.",
+    ]
+    for label, key in (("Overview", "rationale"), ("Tips", "tips")):
+        if content.get(key):
+            lines.append(f"{label}: {content[key]}")
+    for day in content.get("days", []):
+        lines.append(f"{day['day']}:")
+        for meal in day.get("sessions", []):
+            foods = ", ".join(f"{item['name']} {item['quantity']}" for item in meal.get("items", []))
+            name = f"{meal['name']} ({meal['option']})" if meal.get("option") else meal["name"]
+            lines.append(f"  {name}: {foods} [{meal.get('totals', {}).get('calories', '?')} kcal]")
+    if content.get("notes"):
+        lines.append(f"Notes: {content['notes']}")
+    return "\n".join(lines)
+
+
+def plan_text(plan: WorkoutDietPlan) -> str:
+    body = _workout_text(plan.content) if plan.plan_type == "workout" else _diet_text(plan.content)
+    return f"{plan.title}\n{body}"
+
+
+async def customer_plan_text(db: AsyncSession, customer: Customer, plan_type: str) -> str:
+    """The customer's own view: a plan's contents are released only once they accept it."""
+    plan = await latest_plan(db, customer.id, plan_type)
+    if plan is None:
+        return f"No {plan_type} plan has been sent yet. The coach creates and sends it."
+    if plan.approved_at is None:
+        return (
+            f"A {plan_type} plan is waiting to be accepted on the {plan_type} plan page. "
+            "Its contents are shown after it is accepted."
+        )
+    return plan_text(plan)
+
+
+async def coach_plan_text(db: AsyncSession, customer: Customer, plan_type: str) -> str:
+    """The coach's view of a customer's plan, with a note when a newer draft is waiting."""
+    plan = await latest_plan(db, customer.id, plan_type)
+    draft = await latest_plan(db, customer.id, plan_type, status="draft")
+    parts = []
+    if plan is None:
+        parts.append(f"No {plan_type} plan has been sent to this customer yet.")
+    else:
+        accepted = "accepted by the customer" if plan.approved_at else "not yet accepted by the customer"
+        parts.append(f"Current {plan_type} plan ({accepted}):\n{plan_text(plan)}")
+    if draft is not None:
+        parts.append(f"There is also a {plan_type} draft waiting for the coach to review and send.")
+    return "\n\n".join(parts)
+
+
+def _average(values: list[float]) -> str:
+    return f"{sum(values) / len(values):.1f}" if values else "not logged"
+
+
+async def _check_in_lines(db: AsyncSession, customer: Customer, days: int) -> list[str]:
+    since = date.today() - timedelta(days=days)
+    logs = list(
+        (
+            await db.scalars(
+                select(ProgressLog)
+                .where(ProgressLog.customer_id == customer.id, ProgressLog.log_date >= since)
+                .order_by(ProgressLog.log_date)
+            )
+        ).all()
+    )
+    lines = [f"Last {days} days: {len(logs)} daily check-ins."]
+    if not logs:
+        return lines
+    workouts = [log.workout for log in logs if log.workout]
+    meals = [meal.get("status") for log in logs for meal in (log.meals or [])]
+    return [
+        *lines,
+        f"Workouts logged: {len(workouts)}, of which completed: "
+        f"{sum(bool(w.get('completed')) for w in workouts)}.",
+        f"Meals logged: {len(meals)} (followed the plan {meals.count('followed')}, "
+        f"ate something else {meals.count('other')}, skipped {meals.count('skipped')}).",
+        f"Averages out of 5: mood {_average([log.mood for log in logs if log.mood])}, "
+        f"energy {_average([log.energy for log in logs if log.energy])}, "
+        f"soreness {_average([log.soreness for log in logs if log.soreness])}.",
+        f"Average sleep: {_average([log.sleep_hours for log in logs if log.sleep_hours])} hours.",
+    ]
+
+
+async def _weight_line(db: AsyncSession, customer: Customer, days: int) -> str:
+    """The change in weight, not the weight itself."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    weights = (
+        await db.execute(
+            select(BodyMeasurement.recorded_at, BodyMeasurement.weight_kg)
+            .where(
+                BodyMeasurement.customer_id == customer.id,
+                BodyMeasurement.weight_kg.is_not(None),
+                BodyMeasurement.recorded_at >= since,
+            )
+            .order_by(BodyMeasurement.recorded_at)
+        )
+    ).all()
+    if len(weights) < 2:
+        return "Weight: fewer than two weigh-ins in this period, so no change can be worked out."
+    change = weights[-1].weight_kg - weights[0].weight_kg
+    span = max((weights[-1].recorded_at - weights[0].recorded_at).days, 1)
+    return f"Weight: {change:+.1f} kg over {span} days ({len(weights)} weigh-ins)."
+
+
+async def progress_text(db: AsyncSession, customer: Customer, days: int) -> str:
+    """Check-ins and weight change over the last `days` days. Free-text notes are left out."""
+    lines = await _check_in_lines(db, customer, days)
+    return "\n".join([*lines, await _weight_line(db, customer, days)])
+
+
+def _or_not_given(value: object) -> object:
+    return value if value not in (None, "") else "not given"
+
+
+async def coach_text(db: AsyncSession, coach_id: object) -> str:
+    """What a customer may know about their coach. No contact details, no other customers."""
+    row = (
+        await db.execute(select(Coach, User).join(User, User.id == Coach.user_id).where(Coach.id == coach_id))
+    ).first()
+    if row is None:
+        return NO_COACH
+    coach, user = row
+    facts = {
+        "name": user.full_name,
+        "specialization": _or_not_given(coach.specialization),
+        "years_of_experience": _or_not_given(coach.years_experience),
+        "about": _or_not_given(coach.bio),
+    }
+    return json.dumps(facts, indent=1)
+
+
+async def own_coach_profile_text(db: AsyncSession, coach: Coach) -> str:
+    customers = await db.scalar(
+        select(func.count()).select_from(Customer).where(Customer.coach_id == coach.id)
+    )
+    facts = {
+        "specialization": _or_not_given(coach.specialization),
+        "years_of_experience": _or_not_given(coach.years_experience),
+        "about": _or_not_given(coach.bio),
+        "customers": customers or 0,
+    }
+    return json.dumps(facts, indent=1)
+
+
+async def customers_text(db: AsyncSession, coach: Coach) -> str:
+    """The coach's roster: names and goals only."""
+    rows = (
+        await db.execute(
+            select(User.first_name, User.last_name, Customer.primary_goal, Customer.profile_completed)
+            .join(User, User.id == Customer.user_id)
+            .where(Customer.coach_id == coach.id)
+            .order_by(User.first_name, User.last_name)
+        )
+    ).all()
+    if not rows:
+        return "This coach has no customers yet."
+    return "\n".join(
+        f"- {first} {last}".rstrip()
+        + f": goal {(goal or 'not set').replace('_', ' ')}"
+        + ("" if completed else ", profile not completed")
+        for first, last, goal, completed in rows
+    )

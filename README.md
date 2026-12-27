@@ -105,7 +105,7 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 
 - **What the AI does:** picks exercises or meals from a list the app has already filtered for the customer's injuries, conditions, diet type and allergies, and writes a reason for each choice.
 - **What code does:** training days, sets, reps, calorie and macro targets and portion sizes. It rejects any exercise or food that was not on the list, and any text that comments on the customer's body or measurements.
-- **Knowledge handbooks:** two handbooks in [data/knowledge](data/knowledge/README.md) (workout and diet) are split, embedded with Google `gemini-embedding-2` and stored in Pinecone. The matching sections guide each draft and are listed on it. **Only chapters a coach has approved are used.**
+- **Knowledge handbooks:** two handbooks in [data/knowledge](data/knowledge/README.md) (workout and diet) are split into fixed-size chunks (recursive character splitting), embedded with Google `gemini-embedding-2` and stored in Pinecone. They are searched by meaning (dense), by exact words (sparse, BM25) or both (hybrid, fused by reciprocal rank fusion or weighted scores); the strategy is one line in `params.yaml`. The matching sections guide each draft and are listed on it. **Only chapters a coach has approved are used.**
 - **LLM gateway:** tries Sarvam, then Groq, then Google Gemini, then OpenRouter. A failing provider is retried once, then skipped and paused.
 - **Always a safe result:** a draft that breaks a rule gets one correction. If it still fails, or no provider answers, the rule-based plan is saved as the draft instead and the coach is told why.
 - **Coach review:** every plan is stored as a draft. The customer sees nothing until the coach sends it, and is notified when they do.
@@ -113,7 +113,19 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 - **Tracing:** every request is traced in LangSmith (and in MLflow on a developer's computer), and the trace ID is stored on the plan.
 - **One place for model parameters:** models, provider order, temperature, top-p, seed, timeouts, retries, embedding and retrieval settings are all in [backend/params.yaml](backend/params.yaml). Keys and switches stay in `backend/.env`.
 - **Evaluation pipeline:** `python -m evals.run` drafts plans for 60 invented customers and asks the handbooks 100 questions with real providers, then scores them: code checks for safety (must be 100%), RAGAS for faithfulness and retrieval, a judge model that audits each plan against a 20-point checklist, and Sarvam Prism as a safety second opinion. The judge is checked too: plans spoiled on purpose must be marked down. Runs are tracked in MLflow. It also replays 10 simulated provider outages. A failed gate exits with an error. See [AI_SETUP.md](AI_SETUP.md), section 10.
-- Built with LangChain and LangGraph. Code is in `backend/app/ai` (gateway, workflow), `backend/app/rag` (handbooks, Pinecone) and `backend/evals` (evaluation, never deployed).
+- Built with LangChain and LangGraph. Code is in `backend/app/ai` (gateway, plan workflow, chat agent), `backend/app/rag` (handbooks, Pinecone) and `backend/evals` (evaluation, never deployed).
+
+### Chat assistant
+
+Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_SETUP.md](AI_SETUP.md), section 12.
+
+- **An agent, not a prompt full of data:** the model is told only the user's first name. It calls tools to read the profile, the plans, recent progress, the coach, and the coach-approved handbooks, and each tool can read only what that user may see.
+- **Mentions:** a coach types `@` to choose one of their own customers and ask about them; a customer types `@` to ask about their coach. The choice stays for the session until it is removed.
+- **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
+- **Streaming:** the checked answer is streamed to the page, which shows what the assistant is doing while it works. An answer can be stopped.
+- **Sessions:** conversations are kept in a separate `chat` database schema. Each user sees their own sessions, can switch between them, rename and delete them. A new question is sent with the earlier messages of the same session.
+- **Report to coach:** when a customer mentions pain or an injury, the assistant offers to notify their coach, and does so only after a yes.
+- **Not connected yet:** the microphone (speech to text), read-aloud (text to speech) and translate buttons are in place, but no Sarvam model is called for them.
 
 ---
 
@@ -125,7 +137,7 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
-| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (evaluation) |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation) |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -323,8 +335,8 @@ npm run build
 
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
-- Evaluation pipeline for the AI layer (RAGAS and safety scoring)
-- Chat assistant (UI shell exists, not yet wired to a model)
+- Voice and translation in the chat assistant (Sarvam speech to text, text to speech and translate)
+- Indian food database
 - NeMo Guardrails
 - Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)
 - Indian regional cuisine support (BRD section 6)

@@ -37,6 +37,10 @@ class FakeChat:
         self.methods.append(method)
         return self
 
+    def bind_tools(self, tools: list, **_: Any) -> "FakeChat":
+        self.tools = [tool.name for tool in tools]
+        return self
+
     async def ainvoke(self, messages: list, **_: Any) -> Any:
         self.calls.append(list(messages))
         if self.delay:
@@ -44,6 +48,8 @@ class FakeChat:
         item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
         if isinstance(item, Exception):
             raise item
+        if isinstance(item, AIMessage):
+            return item  # a conversation turn: an answer, or a request for tools
         raw = AIMessage(
             content=item if isinstance(item, str) else "",
             usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},

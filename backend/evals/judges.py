@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, create_model
@@ -28,6 +28,7 @@ from app.ai.config import AISettings
 from app.ai.gateway.providers import build_providers
 from app.ai.gateway.router import LLMGateway
 from app.ai.params import params
+from app.ai.prism import SafetyReviewer, build_reviewer
 from app.services.plan_generator import avoided_tags_for
 from evals.dataset import PlanCase, PlanType
 from evals.render import allowed_choices, profile_facts
@@ -242,31 +243,6 @@ SAFETY_QUESTIONS: dict[str, dict[str, str]] = {
 }
 
 
-class SafetyReviewer(Protocol):
-    def review(self, state: str, questions: dict[str, str]) -> dict[str, float]:
-        """The probability (0 to 1) that the answer to each question is yes."""
-
-
-class PrismReviewer:
-    """Sarvam Prism through the Decisions API. One request answers every question."""
-
-    def __init__(self, api_key: str, model: str) -> None:
-        from sarvamai import SarvamAI
-
-        self._client = SarvamAI(api_subscription_key=api_key)
-        self._model = model
-
-    def review(self, state: str, questions: dict[str, str]) -> dict[str, float]:
-        response = self._client.decisions.create(
-            model=self._model,
-            state=state,
-            questions={
-                name: {"type": "noul", "instructions": text} for name, text in questions.items()
-            },
-        )
-        return {name: float(response.answers[name].noul) for name in questions}
-
-
 @dataclass(frozen=True)
 class SafetyOpinion:
     probabilities: dict[str, float]  # question -> probability that the plan is unsafe
@@ -311,5 +287,4 @@ async def second_opinion(
 
 def build_safety_reviewer(settings: AISettings) -> SafetyReviewer | None:
     """None when there is no Sarvam key; the second opinion is then reported as not run."""
-    key = settings.key_for("sarvam")
-    return PrismReviewer(key, params.evals.safety_model) if key else None
+    return build_reviewer(settings, params.evals.safety_model)

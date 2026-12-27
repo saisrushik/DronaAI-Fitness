@@ -1,0 +1,146 @@
+"""Chat conversations in the database: sessions, their messages, and who may be mentioned.
+
+Every read and write is limited to the signed-in user's own sessions.
+"""
+
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import ChatMessage, ChatSession, Coach, Customer, User
+from app.schemas.chat import TITLE_MAX_CHARS, ChatSessionResponse, Person
+
+NEW_TITLE = "New chat"
+COACH_HANDLE = "coach"
+
+
+# --- People who can be mentioned ---
+
+
+def _handle(name: str, taken: set[str]) -> str:
+    """A short name to type after @. Two customers called Alex become alex and alex2."""
+    base = re.sub(r"[^a-z0-9]", "", name.lower()) or "customer"
+    handle, number = base, 1
+    while handle in taken:
+        number += 1
+        handle = f"{base}{number}"
+    taken.add(handle)
+    return handle
+
+
+async def people_for(db: AsyncSession, user: User) -> list[Person]:
+    """A coach may ask about each of their customers. A customer may ask about their coach."""
+    if user.coach is not None:
+        rows = await db.execute(
+            select(Customer.id, User.first_name, User.last_name)
+            .join(User, User.id == Customer.user_id)
+            .where(Customer.coach_id == user.coach.id)
+            .order_by(User.first_name, User.last_name, Customer.id)
+        )
+        taken: set[str] = set()
+        return [
+            Person(id=customer_id, name=f"{first} {last}".strip(), handle=_handle(first, taken), kind="customer")
+            for customer_id, first, last in rows.all()
+        ]
+    if user.customer is not None and user.customer.coach_id is not None:
+        coach_user = await db.scalar(
+            select(User).join(Coach, Coach.user_id == User.id).where(Coach.id == user.customer.coach_id)
+        )
+        if coach_user is not None:
+            return [Person(id=user.customer.coach_id, name=coach_user.full_name, handle=COACH_HANDLE, kind="coach")]
+    return []
+
+
+async def person_in_focus(db: AsyncSession, user: User, focus_id: uuid.UUID | None) -> Person | None:
+    """The person with this ID, if the user may ask about them. Anyone else is None."""
+    if focus_id is None:
+        return None
+    return next((person for person in await people_for(db, user) if person.id == focus_id), None)
+
+
+# --- Sessions ---
+
+
+async def session_response(db: AsyncSession, user: User, session: ChatSession) -> ChatSessionResponse:
+    return ChatSessionResponse(
+        id=session.id,
+        title=session.title,
+        focus=await person_in_focus(db, user, session.focus_id),
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
+
+
+async def list_sessions(db: AsyncSession, user: User) -> list[ChatSessionResponse]:
+    sessions = await db.scalars(
+        select(ChatSession).where(ChatSession.user_id == user.id).order_by(ChatSession.updated_at.desc())
+    )
+    people = {person.id: person for person in await people_for(db, user)}
+    return [
+        ChatSessionResponse(
+            id=s.id, title=s.title, focus=people.get(s.focus_id), created_at=s.created_at, updated_at=s.updated_at
+        )
+        for s in sessions.all()
+    ]
+
+
+async def get_session(db: AsyncSession, user: User, session_id: uuid.UUID) -> ChatSession | None:
+    """The session, only if it belongs to this user."""
+    return await db.scalar(
+        select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user.id)
+    )
+
+
+def new_session(db: AsyncSession, user: User) -> ChatSession:
+    session = ChatSession(user_id=user.id, title=NEW_TITLE)
+    db.add(session)
+    return session
+
+
+def title_from(question: str) -> str:
+    """A session title made from its first question, cut at a word."""
+    text = " ".join(question.split())
+    if len(text) <= TITLE_MAX_CHARS:
+        return text
+    return text[: TITLE_MAX_CHARS - 1].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+
+
+# --- Messages ---
+
+
+async def list_messages(db: AsyncSession, session: ChatSession, last: int | None = None) -> list[ChatMessage]:
+    """The messages of a session, oldest first. `last` keeps only the most recent ones."""
+    query = select(ChatMessage).where(ChatMessage.session_id == session.id)
+    if last is None:
+        messages = await db.scalars(query.order_by(ChatMessage.created_at, ChatMessage.id))
+        return list(messages.all())
+    newest = await db.scalars(query.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(last))
+    return list(reversed(newest.all()))
+
+
+def add_message(
+    db: AsyncSession,
+    session: ChatSession,
+    role: str,
+    content: str,
+    status: str = "complete",
+    meta: dict | None = None,
+) -> ChatMessage:
+    """Adds a message and moves the session to the top of the list. The caller commits."""
+    now = datetime.now(timezone.utc)
+    latest = session.updated_at
+    if latest is not None:
+        # SQLite gives back times without a zone; they were stored as UTC.
+        latest = latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)
+        # A clock can give the same instant twice. Messages are read back in time order, so
+        # each one must be later than the one before it.
+        now = max(now, latest + timedelta(microseconds=1))
+    message = ChatMessage(
+        session_id=session.id, role=role, content=content, status=status, meta=meta, created_at=now
+    )
+    db.add(message)
+    session.updated_at = now
+    return message

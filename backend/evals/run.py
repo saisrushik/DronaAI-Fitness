@@ -273,8 +273,25 @@ def _writer_gateway(writer: str | None) -> LLMGateway:
     return gateway
 
 
+def _retrieval_settings() -> str:
+    """The search strategy in words, with the settings that strategy uses."""
+    retrieval = params.retrieval
+    detail = ""
+    if retrieval.strategy == "sparse":
+        detail = f" (BM25, k1 {retrieval.sparse.k1:g}, b {retrieval.sparse.b:g})"
+    elif retrieval.strategy == "hybrid":
+        hybrid = retrieval.hybrid
+        fusion = f"rrf, k {hybrid.rrf_k}" if hybrid.fusion == "rrf" else f"weighted, dense {hybrid.dense_weight:g}"
+        detail = f" ({fusion}, {hybrid.candidates} candidates from each search)"
+    return (
+        f"{retrieval.strategy}{detail}, top {retrieval.top_k} per search, "
+        f"at most {retrieval.max_chunks} per plan"
+    )
+
+
 def _describe(args: argparse.Namespace, suites: tuple[str, ...]) -> dict[str, str]:
     llm = params.llm
+    chunks = params.knowledge_base
     writers = [args.writer] if args.writer else llm.provider_order
     selection = ", ".join(
         part for part in (f"only {args.only}" if args.only else "", f"first {args.limit}" if args.limit else "") if part
@@ -291,7 +308,9 @@ def _describe(args: argparse.Namespace, suites: tuple[str, ...]) -> dict[str, st
         "max_output_tokens": str(llm.max_output_tokens),
         "embedding_model": f"{params.embeddings.model}, {params.embeddings.dimensions} dimensions",
         "handbooks": f"{ai_settings.namespace('workout')}, {ai_settings.namespace('diet')}",
-        "retrieval": f"top {params.retrieval.top_k} per search, at most {params.retrieval.max_chunks} per plan",
+        "chunking": f"recursive character splitting, {chunks.chunk_size_chars} characters, "
+        f"overlap {chunks.chunk_overlap_chars}",
+        "retrieval": _retrieval_settings(),
         "plans_dataset": _dataset_version(PLANS_FILE),
         "retrieval_dataset": _dataset_version(RETRIEVAL_FILE),
     }

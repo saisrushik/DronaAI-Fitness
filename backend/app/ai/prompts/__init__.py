@@ -24,6 +24,20 @@ def prompt_id(name: str) -> str:
     return f"{name}_{params.plans.prompt_versions[name]}"
 
 
+def chat_prompt_id(role: str) -> str:
+    return f"chat_{role}_{params.chat.prompt_versions[role]}"
+
+
+@lru_cache
+def _chat_text(role: str, version: str) -> str:
+    return (Path(__file__).parent / f"chat_{role}_{version}.md").read_text(encoding="utf-8").strip()
+
+
+def chat_system(role: str, **values: object) -> str:
+    """The chat assistant's instructions for a customer or a coach."""
+    return _chat_text(role, params.chat.prompt_versions[role]).format(**values)
+
+
 def render(name: str, **values: object) -> list[BaseMessage]:
     """The system and human messages for a prompt, with the placeholders filled in."""
     system, human = _load(name, params.plans.prompt_versions[name])

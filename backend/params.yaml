@@ -71,20 +71,47 @@ embeddings:
 knowledge_base:
   # Part of the Pinecone namespace: "{KB_ENV}-{handbook}-{version}", for example dev-workout-v1.
   version: v1
-  # A handbook section longer than chunk_max_words is split into parts of about
-  # chunk_target_words. A section shorter than chunk_min_words is not stored.
-  chunk_target_words: 320
-  chunk_max_words: 420
-  chunk_min_words: 12
+  # Chunking: recursive character splitting. Each chapter is cut into chunks of at most
+  # chunk_size_chars characters, at the largest natural break that fits: a blank line first,
+  # then a line break, then a space. Neighbouring chunks share chunk_overlap_chars characters,
+  # so a sentence cut at a boundary is whole in one of them.
+  # After changing either number, raise `version` above and run `python -m app.rag.ingest`.
+  chunk_size_chars: 1200
+  chunk_overlap_chars: 150
 
 retrieval:
-  # Handbook sections fetched for each search query, and the most that reach one prompt.
+  # How the handbooks are searched. Changing it needs no new ingestion.
+  #   dense  - by meaning: the query is embedded and compared with the chunk embeddings.
+  #   sparse - by exact words: BM25 keyword scoring. Good for names of exercises and foods.
+  #   hybrid - both searches, with their results fused (see `hybrid` below).
+  strategy: dense
+  # Handbook chunks fetched for each search query, and the most that reach one prompt.
   top_k: 3
   max_chunks: 10
   # Seconds the handbook search may take before the plan is drafted without it.
   timeout_seconds: 15
-  # Characters of each handbook section that are put into the prompt.
+  # Characters of each handbook chunk that are put into the prompt.
   max_chunk_chars: 1200
+
+  # Sparse search (BM25). k1: how much a word repeated in a chunk adds (0 = not at all).
+  # b: how much long chunks are held back (0 = not at all, 1 = fully).
+  sparse:
+    k1: 1.5
+    b: 0.75
+
+  # Hybrid search: how the dense and the sparse results become one list.
+  #   rrf      - reciprocal rank fusion: a chunk scores 1 / (rrf_k + its rank) in each list
+  #              and the two are added. Uses ranks only, so the two scales need not match.
+  #   weighted - each list's scores are scaled to 0..1, then combined as
+  #              dense_weight x dense + (1 - dense_weight) x sparse.
+  hybrid:
+    fusion: rrf
+    # Chunks taken from each search before fusion. At least top_k.
+    candidates: 10
+    # Used by rrf. Higher values flatten the difference between ranks.
+    rrf_k: 60
+    # Used by weighted. 1 = dense only, 0 = sparse only.
+    dense_weight: 0.7
 
 plans:
   # Corrections requested when a draft breaks a rule, before the rule-based plan is used instead.
@@ -94,6 +121,41 @@ plans:
   prompt_versions:
     workout: v1
     diet: v1
+
+# Chat assistant.
+chat:
+  # Released prompts are never edited. Add chat_customer_v2.md and change the version here.
+  prompt_versions:
+    customer: v1
+    coach: v1
+
+  # A little more varied than plan drafts, which use llm.temperature.
+  temperature: 0.4
+  max_output_tokens: 1024
+
+  # Earlier messages of the same session sent with each new question, so the conversation
+  # keeps its context. Older ones are left out to keep the cost of a long session steady.
+  history_messages: 20
+  # Times the assistant may look something up (profile, plans, progress, handbooks) before it
+  # has to answer.
+  max_tool_rounds: 4
+  # Seconds one answer may take, lookups and fallback providers included.
+  answer_budget_seconds: 60
+  # Days of check-ins and weigh-ins the assistant sees when it looks at progress.
+  progress_days: 14
+
+  # The checked answer is sent to the browser in pieces of this many characters, this many
+  # milliseconds apart, so it appears as it is being typed.
+  stream_chunk_chars: 24
+  stream_delay_ms: 25
+
+  # Every answer is checked by Sarvam Prism before the user sees it. Prism gives each safety
+  # question a probability; at or above block_threshold the answer is replaced.
+  safety:
+    model: sarvam-prism
+    block_threshold: 0.5
+    # When Prism cannot be reached: "block" sends nothing, "allow" sends the answer unchecked.
+    when_unavailable: block
 
 # Evaluation pipeline (python -m evals.run). Not used by the running app.
 evals:

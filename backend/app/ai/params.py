@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 PROVIDER_NAMES = ("sarvam", "groq", "gemini", "openrouter")
 ProviderName = Literal["sarvam", "groq", "gemini", "openrouter"]
 PlanType = Literal["workout", "diet"]
+ChatRole = Literal["customer", "coach"]
 
 DEFAULT_PARAMS_FILE = Path(__file__).resolve().parents[2] / "params.yaml"
 _PROMPTS_FOLDER = Path(__file__).parent / "prompts"
@@ -79,23 +80,48 @@ class EmbeddingParams(_Section):
 
 
 class KnowledgeBaseParams(_Section):
+    """The handbooks are split by recursive character splitting into chunks of a fixed size."""
+
     version: str = Field(pattern=r"^[a-z0-9]+$")
-    chunk_target_words: int = Field(ge=50, le=2000)
-    chunk_max_words: int = Field(ge=50, le=2000)
-    chunk_min_words: int = Field(ge=1, le=200)
+    chunk_size_chars: int = Field(ge=200, le=8000)
+    chunk_overlap_chars: int = Field(ge=0, le=2000)
 
     @model_validator(mode="after")
-    def _ordered(self) -> "KnowledgeBaseParams":
-        if not self.chunk_min_words < self.chunk_target_words <= self.chunk_max_words:
-            raise ValueError("expected chunk_min_words < chunk_target_words <= chunk_max_words")
+    def _overlap_is_smaller(self) -> "KnowledgeBaseParams":
+        if self.chunk_overlap_chars * 2 > self.chunk_size_chars:
+            raise ValueError("chunk_overlap_chars must be at most half of chunk_size_chars")
         return self
 
 
+class SparseParams(_Section):
+    """BM25. `k1` is how much a repeated word adds; `b` is how much long chunks are held back."""
+
+    k1: float = Field(ge=0, le=3)
+    b: float = Field(ge=0, le=1)
+
+
+class HybridParams(_Section):
+    fusion: Literal["rrf", "weighted"]
+    # Chunks taken from each of the dense and the sparse search before they are fused.
+    candidates: int = Field(ge=1, le=50)
+    rrf_k: int = Field(ge=1, le=1000)
+    dense_weight: float = Field(ge=0, le=1)
+
+
 class RetrievalParams(_Section):
+    strategy: Literal["dense", "sparse", "hybrid"]
     top_k: int = Field(ge=1, le=20)
     max_chunks: int = Field(ge=1, le=30)
     timeout_seconds: float = Field(gt=0, le=120)
     max_chunk_chars: int = Field(ge=200, le=8000)
+    sparse: SparseParams
+    hybrid: HybridParams
+
+    @model_validator(mode="after")
+    def _enough_candidates(self) -> "RetrievalParams":
+        if self.hybrid.candidates < self.top_k:
+            raise ValueError("hybrid.candidates must be at least top_k")
+        return self
 
 
 class PlanParams(_Section):
@@ -110,6 +136,38 @@ class PlanParams(_Section):
                 raise ValueError(f"prompt_versions.{name} is missing")
             if not (_PROMPTS_FOLDER / f"{name}_{version}.md").is_file():
                 raise ValueError(f"prompt_versions.{name}: app/ai/prompts/{name}_{version}.md does not exist")
+        return self
+
+
+class ChatSafetyParams(_Section):
+    """The check every answer passes before the user sees it."""
+
+    model: str = Field(min_length=1)
+    block_threshold: float = Field(gt=0, lt=1)
+    # What happens to an answer when the check itself cannot be made.
+    when_unavailable: Literal["block", "allow"]
+
+
+class ChatParams(_Section):
+    prompt_versions: dict[ChatRole, str]
+    temperature: float = Field(ge=0, le=2)
+    max_output_tokens: int = Field(ge=128, le=8192)
+    history_messages: int = Field(ge=0, le=100)
+    max_tool_rounds: int = Field(ge=1, le=8)
+    answer_budget_seconds: float = Field(gt=0, le=300)
+    progress_days: int = Field(ge=1, le=90)
+    stream_chunk_chars: int = Field(ge=1, le=400)
+    stream_delay_ms: int = Field(ge=0, le=500)
+    safety: ChatSafetyParams
+
+    @model_validator(mode="after")
+    def _prompts_exist(self) -> "ChatParams":
+        for role in ("customer", "coach"):
+            version = self.prompt_versions.get(role)
+            if version is None:
+                raise ValueError(f"prompt_versions.{role} is missing")
+            if not (_PROMPTS_FOLDER / f"chat_{role}_{version}.md").is_file():
+                raise ValueError(f"prompt_versions.{role}: app/ai/prompts/chat_{role}_{version}.md does not exist")
         return self
 
 
@@ -153,6 +211,7 @@ class Params(_Section):
     knowledge_base: KnowledgeBaseParams
     retrieval: RetrievalParams
     plans: PlanParams
+    chat: ChatParams
     evals: EvalParams
 
     @model_validator(mode="after")

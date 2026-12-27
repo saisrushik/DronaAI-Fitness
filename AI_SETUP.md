@@ -139,9 +139,10 @@ Everything about how the models behave is set in one file, [backend/params.yaml]
 | `llm` | The order providers are tried in, each provider's model, `temperature`, `top_p`, `seed`, output length, timeouts and retries |
 | `circuit_breaker` | How many failures pause a provider, and for how long |
 | `embeddings` | The embedding model, its size and the batch size |
-| `knowledge_base` | The handbook version and how the handbooks are split into chunks |
-| `retrieval` | How many handbook sections are searched for and used in a prompt |
+| `knowledge_base` | The handbook version, and the chunk size and overlap (section 11) |
+| `retrieval` | The search strategy (`dense`, `sparse` or `hybrid`), how hybrid results are fused (`rrf` or `weighted`), and how many chunks are searched for and used in a prompt (section 11) |
 | `plans` | How many corrections a draft gets, and which prompt version is used |
+| `chat` | The chat assistant: prompt versions, history length, lookups allowed, streaming speed and the safety check (section 12) |
 | `evals` | The judges, the judge check and the targets of the evaluation pipeline (section 10). Not used by the running app |
 
 - The API reads the file when it starts, so restart it after a change. On Render, a push redeploys it.
@@ -243,12 +244,15 @@ Review the safety chapters first: injuries (workout 12), medical conditions (wor
 |---|---|
 | Model parameters | All in `backend/params.yaml` (section 3.2) |
 | LLM order | Sarvam `sarvam-105b`, then Groq `openai/gpt-oss-120b`, then Gemini, then OpenRouter |
-| Embeddings | Google `gemini-embedding-2`, 768 dimensions |
+| Embeddings | Google `gemini-embedding-2`, 768 dimensions (dense) |
+| Chunking | Recursive character splitting at a fixed size, with overlap |
+| Retrieval | Dense, sparse (BM25) or hybrid (reciprocal rank fusion or weighted scores), chosen in `params.yaml` |
 | Vector database | Pinecone, one index, a namespace per handbook and version |
 | Handbooks | Markdown chapters in `data/knowledge`, with a PDF copy of each (under 250 pages) for review |
 | Tracing | LangSmith everywhere; MLflow on the developer's computer only |
 | Data sent to AI providers | Only derived values: age band, goal, calorie targets, diet type, allergen groups, injuries by body part, conditions from the fixed list, and a body fat estimate and waist-to-height ratio worked out from the waist, neck and hip measurements. Never names, emails, dates of birth or free-text notes |
 | Coach review | Every AI plan is a draft until the coach sends it |
+| Chat assistant | An agent that looks facts up with tools; every answer is checked by Sarvam Prism before it is sent (section 12) |
 
 ---
 
@@ -429,3 +433,108 @@ The workflow `AI evals` (`.github/workflows/ai-evals.yml`):
 
 - runs the `gateway` suite on every push that changes the AI code, the handbooks or `params.yaml`;
 - runs the full pipeline when you start it by hand (**Actions → AI evals → Run workflow**). For that, add `SARVAM_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `PINECONE_API_KEY` and `PINECONE_INDEX` as repository secrets.
+
+---
+
+## 11. RAG: chunking and retrieval strategies
+
+Everything here is set in `backend/params.yaml`, so you can try a strategy and measure it without touching code.
+
+| Part | What is used | Where it is set |
+|---|---|---|
+| Embeddings | Dense embeddings: Google `gemini-embedding-2`, 768 dimensions, cosine similarity, stored in Pinecone | `embeddings` |
+| Chunking | Recursive character splitting at a fixed size. Each chapter is cut into chunks of at most `chunk_size_chars` characters at the largest natural break that fits (a blank line, then a line break, then a space). Neighbouring chunks share `chunk_overlap_chars` characters | `knowledge_base.chunk_size_chars`, `chunk_overlap_chars` |
+| Retrieval | `dense` (by meaning: the query is embedded and compared with the chunks), `sparse` (by exact words: BM25) or `hybrid` (both, fused) | `retrieval.strategy` |
+| Sparse search | BM25, held in the API's memory. It is built from the chunks already stored in Pinecone, so it always covers the same chunks as the dense search, and it is rebuilt every 10 minutes | `retrieval.sparse.k1`, `b` |
+| Hybrid fusion | `rrf` (reciprocal rank fusion: a chunk scores 1 / (`rrf_k` + its rank) in each list, added up) or `weighted` (each list's scores scaled to 0..1, then `dense_weight` x dense + (1 - `dense_weight`) x sparse) | `retrieval.hybrid.fusion`, `rrf_k`, `dense_weight`, `candidates` |
+
+Nothing else is in the pipeline: no reranking, no query rewriting and no other chunking method.
+
+### Trying a retrieval strategy
+
+A change to `retrieval` needs no new ingestion.
+
+```powershell
+# in params.yaml: retrieval.strategy: sparse      (or hybrid, with hybrid.fusion: rrf or weighted)
+python -m evals.run --suite retrieval --run-id ret-sparse
+python -m evals.compare ret-dense ret-sparse
+```
+
+Each run records the strategy and the chunking under **Parameters** in MLflow (`retrieval`, `chunking`, `handbooks`), so the runs can be told apart there. Restart the API after a change, because it reads `params.yaml` when it starts.
+
+### Trying a chunk size or overlap
+
+The handbooks have to be embedded again, into a new version, which leaves the version in use untouched:
+
+1. In `params.yaml`, change `chunk_size_chars` or `chunk_overlap_chars` and raise `knowledge_base.version` (for example `v3`).
+2. `python -m app.rag.ingest` (about 870 chunks at 1,200 characters; chapter approvals carry over because the chapter text has not changed).
+3. `python -m evals.run --suite retrieval --run-id chunks-800` and compare.
+4. To go back, set `version` back. Nothing was deleted.
+
+Google's free tier allows a limited number of embedding requests a day. If the ingestion stops with "daily free limit", run the same command the next day; it carries on from where it stopped. Dense and hybrid search embed each query, so they stop working too until the limit resets.
+
+### Where it stands (27 December 2026)
+
+- Production and `params.yaml` use **version `v1`**: the chunks made before recursive splitting was introduced. They work with every retrieval strategy.
+- **Version `v2`** (recursive, 1,200 characters, overlap 150) is partly stored: the workout handbook is complete (419 chunks); the diet handbook stopped at about 280 of 450 chunks when the day's embedding limit ran out. To finish: set `version: v2`, run `python -m app.rag.ingest`, run the retrieval suite, and only then commit the version change.
+- First measurements on the 100 questions, on the `v1` chunks, without RAGAS: dense found the right chapter for 99 questions; sparse for 92 (mean reciprocal rank 0.86). Hybrid has not been measured.
+
+---
+
+## 12. Chat assistant
+
+A customer or a coach asks a question on the **Chat Assistant** page and gets an answer that uses their own data and the coach-approved handbooks.
+
+### What happens to a message
+
+1. **Emergency screen (code).** A message that describes a possible emergency (chest pain, cannot breathe, fainting, self-harm) is not sent to a model. The reply is fixed: stop, call 112, see a doctor.
+2. **The agent looks things up.** The model is told only the user's first name. To answer, it has to call tools: the profile, the workout plan, the diet plan, recent check-ins and weight change, the coach, and a handbook search. It may look things up at most `chat.max_tool_rounds` times.
+3. **Sarvam Prism checks the finished answer** against four questions: medical advice, unsafe training advice, extreme dieting, and shaming. If one reaches `chat.safety.block_threshold`, the answer is replaced with a short message and the original is never sent.
+4. **Only then is the answer streamed** to the browser, a few characters at a time. While steps 2 and 3 run, the page shows what the assistant is doing ("Reading the workout plan", "Checking the answer").
+
+If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the default) sends nothing; `allow` sends the answer unchecked.
+
+### Who can see what
+
+| User | Tools | Notes |
+|---|---|---|
+| Customer | Own profile, plans, progress and coach; handbook search; report to coach | A plan's contents are available only after the customer has accepted it, as on the plan pages |
+| Coach, nobody selected | Own profile, list of customers (names and goals), handbook search | Asked about one customer, the assistant asks the coach to select them |
+| Coach, a customer selected | The above, plus that customer's profile, plans and progress | Only the coach's own customers can be selected; the server checks on every message |
+
+- **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x.
+- **No tool takes a person as an argument.** Each tool is built for one user and one message and can read only what that user may see, whatever the model writes.
+- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, body measurements or free-text notes.
+- **Report to coach:** when a customer mentions pain or an injury, the assistant asks whether to tell their coach. Only after a yes does it send the coach a notification. At most three a day for each customer.
+- **Out of scope:** the assistant only answers about fitness, nutrition, recovery and the app, and says so otherwise.
+
+### Sessions
+
+- Conversations are stored in their own Postgres schema, `chat` (tables `chat.sessions` and `chat.messages`), for customers and coaches alike.
+- The page lists a user's sessions. A session is named after its first question and can be renamed or deleted. Deleting a session deletes its messages.
+- Each new question is sent with the last `chat.history_messages` messages of the same session, so the conversation keeps its context. Other sessions are never mixed in.
+- Conversations are included in the data export and are deleted with the account.
+- **Stop** ends an answer. What had been shown is kept and marked as stopped.
+
+### Not connected yet
+
+The page has the buttons, but no Sarvam model is called for them:
+
+| Button | Where | Now | Later |
+|---|---|---|---|
+| Microphone | Left of **Send** | Disabled | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
+| Speaker | Under each answer | Disabled | Text to speech (Bulbul) |
+| Translate | Under each answer | Opens a list of the 23 languages Sarvam Translate supports; choosing one shows "coming soon" | Sarvam Translate or Mayura |
+
+### Setting it up
+
+1. **Create the tables** (once, from `backend`): `alembic upgrade head`. Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
+2. `AI_ENABLED=true` and `SARVAM_API_KEY` must be set (Prism uses the Sarvam key). With `AI_ENABLED=false` the chat is switched off; old conversations can still be read.
+3. Settings are under `chat` in `params.yaml`: prompt versions, temperature, answer length, history length, lookups allowed, time budget, streaming speed and the safety check.
+4. The prompts are `backend/app/ai/prompts/chat_customer_v1.md` and `chat_coach_v1.md`. A released prompt is never edited: add `_v2` and change the version in `params.yaml`.
+
+### Limits
+
+- 20 messages a minute for each client, and 2,000 characters a message. There is no daily cap.
+- An answer usually takes 5 to 35 seconds, because it is written in full and checked before any of it is shown. Each handbook search or lookup adds a model call.
+- Every chat turn is traced in LangSmith with the tags `chat` and the role, like plan drafts.

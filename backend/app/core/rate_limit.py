@@ -13,3 +13,5 @@ REFRESH_LIMIT = "30/minute"
 EXPORT_LIMIT = "5/minute"
 # Plan generation can call paid AI providers, so it is capped per client.
 AI_PLAN_LIMIT = "20/minute"
+# Each chat message calls an AI provider several times.
+CHAT_LIMIT = "20/minute"

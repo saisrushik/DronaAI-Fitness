@@ -1,0 +1,57 @@
+"""Request and response shapes of the chat assistant API."""
+
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MESSAGE_MAX_CHARS = 2000
+TITLE_MAX_CHARS = 80
+
+PersonKind = Literal["customer", "coach"]
+
+
+class Person(BaseModel):
+    """Someone the user may ask about with an @mention."""
+
+    id: uuid.UUID
+    name: str
+    # What follows the @ in the text box, for example "alex".
+    handle: str
+    kind: PersonKind
+
+
+class ChatSessionResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    focus: Person | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatMessageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    role: Literal["user", "assistant"]
+    content: str
+    status: Literal["complete", "stopped", "blocked"]
+    created_at: datetime
+
+
+class _Trimmed(BaseModel):
+    @field_validator("*", mode="before")
+    @classmethod
+    def _strip(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class RenameSession(_Trimmed):
+    title: str = Field(min_length=1, max_length=TITLE_MAX_CHARS)
+
+
+class SendMessage(_Trimmed):
+    content: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS)
+    # The person in focus: a customer's ID for a coach, the coach's ID for a customer.
+    focus_id: uuid.UUID | None = None

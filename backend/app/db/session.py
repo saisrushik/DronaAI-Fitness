@@ -27,3 +27,9 @@ AsyncSessionLocal = async_sessionmaker(
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         yield session
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """For work that outlives the request's own session, such as a streamed response: the
+    stream opens a session of its own and closes it when the stream ends."""
+    return AsyncSessionLocal

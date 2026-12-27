@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     AuthSession,
     BodyMeasurement,
+    ChatMessage,
+    ChatSession,
     Coach,
     CustomerRequest,
     GuardrailEvent,
@@ -26,6 +28,28 @@ def _row(obj: object, exclude: tuple[str, ...] = ()) -> dict:
         for column in obj.__table__.columns  # type: ignore[attr-defined]
         if column.key not in exclude
     }
+
+
+async def _chat_conversations(db: AsyncSession, user: User) -> list[dict]:
+    """Every conversation with the chat assistant, with what was asked and answered."""
+    sessions = await db.scalars(
+        select(ChatSession).where(ChatSession.user_id == user.id).order_by(ChatSession.created_at)
+    )
+    conversations = []
+    for session in sessions.all():
+        messages = await db.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session.id)
+            .order_by(ChatMessage.created_at, ChatMessage.id)
+        )
+        conversations.append(
+            {
+                "title": session.title,
+                "created_at": session.created_at,
+                "messages": [_row(m, exclude=("id", "session_id", "meta")) for m in messages.all()],
+            }
+        )
+    return conversations
 
 
 async def build_export(db: AsyncSession, user: User) -> dict:
@@ -47,6 +71,7 @@ async def build_export(db: AsyncSession, user: User) -> dict:
         .order_by(Notification.created_at)
     )
     data["notifications"] = [_row(n) for n in notifications.all()]
+    data["chat_conversations"] = await _chat_conversations(db, user)
 
     if user.coach is not None:
         # Customers' plans and health data belong to them, not to the coach.

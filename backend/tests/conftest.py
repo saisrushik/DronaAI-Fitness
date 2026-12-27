@@ -29,7 +29,8 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
-from app.db.session import Base, get_db  # noqa: E402
+from app.db.models import CHAT_SCHEMA  # noqa: E402
+from app.db.session import Base, get_db, get_session_factory  # noqa: E402
 from app.main import app  # noqa: E402
 
 CUSTOMER = {
@@ -77,7 +78,11 @@ CUSTOMER_PROFILE = {
 
 @pytest_asyncio.fixture
 async def client() -> AsyncGenerator[AsyncClient, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    # SQLite has no schemas, so the tables of the `chat` schema are created without one.
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        execution_options={"schema_translate_map": {CHAT_SCHEMA: None}},
+    )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     # SQLite ignores ON DELETE CASCADE / SET NULL unless asked to enforce foreign keys.
@@ -95,6 +100,7 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.state.limiter.reset()
 
     transport = ASGITransport(app=app)

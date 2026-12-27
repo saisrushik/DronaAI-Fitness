@@ -40,7 +40,19 @@ function refreshSession(): Promise<RefreshResult> {
   return refreshing;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+/** A failed API call. `status` lets callers treat some failures differently, such as a 403. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Sends a request, renews the session once on a 401, and throws for any failed response. */
+async function sendRequest(path: string, options: RequestInit = {}): Promise<Response> {
   const send = () =>
     fetch(`${API_BASE}/api/v1${path}`, {
       ...options,
@@ -60,12 +72,25 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (response.status === 429) {
-    throw new Error("Too many attempts. Please wait a minute and try again.");
+    throw new ApiError("Too many attempts. Please wait a minute and try again.", 429);
   }
   if (!response.ok) {
-    throw new Error(readError(await response.json().catch(() => null)));
+    throw new ApiError(readError(await response.json().catch(() => null)), response.status);
   }
+  return response;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await sendRequest(path, options);
   return response.json() as Promise<T>;
+}
+
+/**
+ * POSTs JSON and returns the response unread, for endpoints that answer with a stream.
+ * A failed request throws the same errors as the `api` methods.
+ */
+export function postForStream(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
+  return sendRequest(path, { method: "POST", body: JSON.stringify(body), signal });
 }
 
 export const api = {

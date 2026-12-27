@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     auth,
+    chat,
     coach,
     health,
     measurements,
@@ -20,3 +21,4 @@ api_router.include_router(requests.router)
 api_router.include_router(notifications.router)
 api_router.include_router(measurements.router)
 api_router.include_router(progress.router)
+api_router.include_router(chat.router)

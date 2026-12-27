@@ -31,6 +31,11 @@ STATEMENTS = [
     "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE DELETE, TRUNCATE ON TABLES FROM {role}",
     "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE ON TABLES TO {role}",
     "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {role}",
+    # Chat conversations live in their own schema. A user may delete their own conversation,
+    # and its messages go with it (the cascade runs with the table owner's rights).
+    "GRANT USAGE ON SCHEMA chat TO {role}",
+    "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA chat TO {role}",
+    "GRANT DELETE ON TABLE chat.sessions TO {role}",
 ]
 
 

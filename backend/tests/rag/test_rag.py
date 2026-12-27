@@ -8,10 +8,12 @@ from app.ai.config import AISettings
 from app.ai.params import params
 from app.rag import ingest
 from app.rag.chunker import Chunk, chunk_chapter, parse_tags
+from app.rag.fusion import reciprocal_rank_fusion, weighted_fusion
 from app.rag.embeddings import EmbeddingError, GoogleEmbedder
 from app.rag.loader import KBS, load_chapter, parse_front_matter
 from app.rag.retriever import HandbookRetriever
 from app.rag.review import APPROVED, DRAFT, approve, load_approvals, review_status
+from app.rag.sparse import BM25Index, tokenise
 from app.rag.store import Match, PineconeError, PineconeStore
 from app.rag.validate import validate_kb
 from tests.ai.fakes import HttpError
@@ -65,35 +67,54 @@ def test_front_matter_is_parsed_and_quotes_are_removed() -> None:
     assert body.lstrip().startswith("# Chapter 9")
 
 
-def test_each_block_becomes_one_chunk_with_its_heading_path_and_tags(tmp_path: Path) -> None:
-    chunks = chunk_chapter(_chapter(tmp_path))
+def _sizes(size: int, overlap: int):
+    return params.knowledge_base.model_copy(update={"chunk_size_chars": size, "chunk_overlap_chars": overlap})
 
-    assert [c.heading for c in chunks] == [
-        "Exercise library: lower body",
-        "Exercise library: lower body > Squats > Goblet squat",
-        "Exercise library: lower body > Squats > Bodyweight squat",
-    ]
-    goblet = chunks[1]
+
+def test_a_chapter_is_split_into_chunks_of_a_fixed_size_labelled_with_their_section(tmp_path: Path) -> None:
+    chunks = chunk_chapter(_chapter(tmp_path), _sizes(200, 0))
+
+    assert all(len(c.text) <= 200 for c in chunks) and len(chunks) >= 3
+    assert "Tags:" not in "".join(c.text for c in chunks)  # labels are not content
+    assert chunks[0].heading == "Exercise library: lower body" and chunks[0].tags == []
+    goblet = next(c for c in chunks if "holding one weight" in c.text)
+    assert goblet.heading == "Exercise library: lower body > Squats > Goblet squat"
     assert goblet.tags == ["location=gym", "topic=lower body"]  # unknown keys are dropped
-    assert goblet.text.startswith(goblet.heading) and "Tags:" not in goblet.text
+    assert chunks[-1].heading.endswith("> Bodyweight squat") and chunks[-1].tags == ["location=home"]
     assert goblet.metadata(APPROVED)["review_status"] == APPROVED
-    assert len({c.id for c in chunks}) == 3 and all(c.id.startswith("workout-09-") for c in chunks)
+    assert len({c.id for c in chunks}) == len(chunks) and all(c.id.startswith("workout-09-0") for c in chunks)
 
 
 def test_chunk_id_changes_only_when_its_text_changes(tmp_path: Path) -> None:
-    before = chunk_chapter(_chapter(tmp_path))
-    after = chunk_chapter(_chapter(tmp_path, CHAPTER.replace("no weight", "no added weight")))
+    before = chunk_chapter(_chapter(tmp_path), _sizes(200, 0))
+    after = chunk_chapter(_chapter(tmp_path, CHAPTER.replace("no weight", "no added weight")), _sizes(200, 0))
 
-    assert [c.id for c in before[:2]] == [c.id for c in after[:2]]
-    assert before[2].id != after[2].id
+    assert [c.id for c in before[:-1]] == [c.id for c in after[:-1]]
+    assert before[-1].id != after[-1].id
 
 
-def test_long_block_is_split_at_paragraph_breaks(tmp_path: Path) -> None:
-    paragraph = " ".join(["word"] * 150)
-    text = CHAPTER + "\n## Long section\n\n" + "\n\n".join([paragraph] * 4) + "\n"
-    parts = [c for c in chunk_chapter(_chapter(tmp_path, text)) if "Long section" in c.heading]
+def test_text_is_cut_at_the_largest_break_that_fits_and_neighbours_overlap(tmp_path: Path) -> None:
+    sentences = [f"Sentence number {n} is about training." for n in range(1, 13)]
+    text = CHAPTER + "\n## Long section\n\n" + "\n\n".join(" ".join(sentences[i : i + 3]) for i in range(0, 12, 3)) + "\n"
 
-    assert len(parts) == 2 and all(len(p.text.split()) < 420 for p in parts)
+    def sentence_chunks(overlap: int) -> list[str]:
+        chunks = chunk_chapter(_chapter(tmp_path, text), _sizes(260, overlap))
+        return [c.text for c in chunks if "Sentence number" in c.text]
+
+    def shared(pairs: list[str]) -> list[bool]:
+        """For each neighbouring pair, whether the second chunk opens with text from the first."""
+        return [b[:30] in a for a, b in zip(pairs, pairs[1:])]
+
+    # A paragraph of three sentences is about 115 characters. Chunks are cut between
+    # paragraphs, never inside a sentence, because a blank line is the first break tried.
+    separate = sentence_chunks(overlap=0)
+    assert len(separate) >= 2 and not any(shared(separate))
+    assert all(t.count("Sentence number") == t.count("is about training.") for t in separate)
+    assert all(t.endswith("training.") for t in separate)
+
+    # With an overlap, each chunk opens with the paragraph that ended the one before.
+    overlapping = sentence_chunks(overlap=130)
+    assert len(overlapping) > len(separate) and all(shared(overlapping))
 
 
 def test_tags_line_must_use_known_keys() -> None:
@@ -179,6 +200,91 @@ async def test_drafts_are_searchable_only_when_the_rule_is_switched_off() -> Non
     store = FakeStore()
     await HandbookRetriever(FakeEmbedder(), store, _settings(KB_REQUIRE_APPROVED=False)).retrieve("diet", ["q"])
     assert store.filters == [None]
+
+
+# --- Sparse and hybrid retrieval ---
+
+TEXTS = {
+    "squat": "The goblet squat is a squat holding one weight at the chest. A squat loads the knee.",
+    "plank": "The plank is a hold for the core. Keep a straight line from head to heel.",
+    "knee": "With a knee injury, leave out deep knee bends such as the squat and the lunge.",
+    "oats": "Rolled oats give slow carbohydrate at breakfast.",
+}
+
+
+def _stored(text: str, status: str = APPROVED) -> dict:
+    return {"id": "", "values": [0.0], "metadata": {"text": text, "heading": "h", "chapter": 1, "review_status": status}}
+
+
+def _keyword_store(**statuses: str) -> FakeStore:
+    store = FakeStore()
+    store.vectors = {name: _stored(text, statuses.get(name, APPROVED)) for name, text in TEXTS.items()}
+    return store
+
+
+def _strategy(name: str, **hybrid) -> object:
+    return params.retrieval.model_copy(
+        update={"strategy": name, "hybrid": params.retrieval.hybrid.model_copy(update=hybrid)}
+    )
+
+
+def test_bm25_ranks_by_shared_words_rarer_words_counting_for_more() -> None:
+    chunks = [Match(name, 0.0, {"text": text}) for name, text in TEXTS.items()]
+    index = BM25Index(chunks, params.retrieval.sparse)
+
+    assert tokenise("Goblet-squat: 3 x 12!") == ["goblet", "squat", "3", "x", "12"]
+    assert [m.id for m in index.search("goblet squat", 3)] == ["squat", "knee"]  # "goblet" is in one chunk only
+    assert [m.id for m in index.search("knee injury", 1)] == ["knee"]
+    assert index.search("deadlift", 3) == []  # no shared word, no result
+    assert index.search("the", 2)[0].score < index.search("oats", 1)[0].score  # a common word says little
+
+
+def test_reciprocal_rank_fusion_uses_ranks_and_rewards_agreement() -> None:
+    dense = [Match("a", 0.91, {}), Match("b", 0.90, {}), Match("c", 0.10, {})]
+    sparse = [Match("c", 14.0, {}), Match("b", 2.0, {})]
+    fused = reciprocal_rank_fusion([dense, sparse], k=60)
+
+    # b is second in both lists; a and c are first in one list only (c is also third in the other).
+    assert [m.id for m in fused] == ["c", "b", "a"]
+    assert fused[1].score == pytest.approx(2 / 62) and fused[2].score == pytest.approx(1 / 61)
+
+
+def test_weighted_fusion_scales_each_list_then_applies_the_weight() -> None:
+    dense = [Match("a", 0.9, {}), Match("b", 0.8, {}), Match("c", 0.5, {})]
+    sparse = [Match("c", 12.0, {}), Match("b", 3.0, {})]
+
+    balanced = weighted_fusion(dense, sparse, dense_weight=0.5)
+    assert [(m.id, round(m.score, 3)) for m in balanced] == [("a", 0.5), ("c", 0.5), ("b", 0.375)]
+    assert [m.id for m in weighted_fusion(dense, sparse, dense_weight=1.0)] == ["a", "b", "c"]  # dense only
+    assert [m.id for m in weighted_fusion(dense, sparse, dense_weight=0.0)][0] == "c"  # sparse only
+    assert weighted_fusion([Match("a", 0.3, {})], [], 0.7)[0].score == pytest.approx(0.7)  # one result counts as 1
+
+
+async def test_sparse_search_reads_the_stored_chunks_once_and_needs_no_embedding() -> None:
+    store = _keyword_store(plank=DRAFT)
+    retriever = HandbookRetriever(None, store, _settings(), _strategy("sparse"))
+
+    found = await retriever.retrieve("workout", ["goblet squat", "plank hold"])
+    assert [d.metadata["id"] for d in found] == ["squat", "knee"]  # the plank chapter is not approved
+    assert found[0].page_content == TEXTS["squat"] and store.filters == []  # Pinecone was not searched
+
+    with pytest.raises(ValueError, match="needs an embedder"):
+        HandbookRetriever(None, store, _settings(), _strategy("hybrid"))
+
+
+@pytest.mark.parametrize(("fusion", "expected"), [("rrf", ["knee", "oats", "squat"]), ("weighted", ["oats", "knee", "squat"])])
+async def test_hybrid_search_fuses_the_dense_and_the_sparse_results(fusion: str, expected: list[str]) -> None:
+    store = _keyword_store()
+    # The embedding of the 11-character query matches "oats" best, then "knee".
+    store.results = {11.0: [Match("oats", 0.8, _stored(TEXTS["oats"])["metadata"]), Match("knee", 0.6, _stored(TEXTS["knee"])["metadata"])]}
+    retriever = HandbookRetriever(FakeEmbedder(), store, _settings(), _strategy("hybrid", fusion=fusion, dense_weight=0.7))
+
+    found = await retriever.retrieve("workout", ["knee squats"])
+    # The keyword search finds "knee" then "squat" (both contain the word "knee").
+    # Rank fusion puts "knee" first: it is the only chunk both searches found.
+    # Weighted scores at 0.7 keep the dense search's first choice, "oats", on top.
+    assert [d.metadata["id"] for d in found] == expected
+    assert store.filters == [{"review_status": {"$eq": "approved"}}]
 
 
 # --- Pinecone over HTTPS ---

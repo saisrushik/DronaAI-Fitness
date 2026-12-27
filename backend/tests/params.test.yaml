@@ -37,21 +37,64 @@ embeddings:
 
 knowledge_base:
   version: v1
-  chunk_target_words: 320
-  chunk_max_words: 420
-  chunk_min_words: 12
+  chunk_size_chars: 400
+  chunk_overlap_chars: 60
 
 retrieval:
+  strategy: dense
   top_k: 3
   max_chunks: 10
   timeout_seconds: 15
   max_chunk_chars: 1200
+  sparse:
+    k1: 1.5
+    b: 0.75
+  hybrid:
+    fusion: rrf
+    candidates: 5
+    rrf_k: 60
+    dense_weight: 0.7
 
 plans:
   max_repairs: 1
   prompt_versions:
     workout: v1
     diet: v1
+
+# Chat assistant.
+chat:
+  # Released prompts are never edited. Add chat_customer_v2.md and change the version here.
+  prompt_versions:
+    customer: v1
+    coach: v1
+
+  # A little more varied than plan drafts, which use llm.temperature.
+  temperature: 0.4
+  max_output_tokens: 1024
+
+  # Earlier messages of the same session sent with each new question, so the conversation
+  # keeps its context. Older ones are left out to keep the cost of a long session steady.
+  history_messages: 20
+  # Times the assistant may look something up (profile, plans, progress, handbooks) before it
+  # has to answer.
+  max_tool_rounds: 4
+  # Seconds one answer may take, lookups and fallback providers included.
+  answer_budget_seconds: 60
+  # Days of check-ins and weigh-ins the assistant sees when it looks at progress.
+  progress_days: 14
+
+  # The checked answer is sent to the browser in pieces of this many characters, this many
+  # milliseconds apart, so it appears as it is being typed.
+  stream_chunk_chars: 24
+  stream_delay_ms: 0
+
+  # Every answer is checked by Sarvam Prism before the user sees it. Prism gives each safety
+  # question a probability; at or above block_threshold the answer is replaced.
+  safety:
+    model: prism-test
+    block_threshold: 0.5
+    # When Prism cannot be reached: "block" sends nothing, "allow" sends the answer unchecked.
+    when_unavailable: block
 
 evals:
   tracking_name: drona-eval-test

@@ -1,0 +1,142 @@
+import { api, postForStream } from "./api";
+
+export type PersonKind = "customer" | "coach";
+
+/** Someone the user may ask about with an @mention. */
+export interface Person {
+  id: string;
+  name: string;
+  handle: string;
+  kind: PersonKind;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  /** The person this chat is about, if any. */
+  focus: Person | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** "blocked" means a safety check replaced the answer. */
+export type MessageStatus = "complete" | "stopped" | "blocked";
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: MessageStatus;
+  created_at: string;
+}
+
+export const MAX_MESSAGE_LENGTH = 2000;
+export const MAX_TITLE_LENGTH = 80;
+
+export const chatApi = {
+  sessions: () => api.get<ChatSession[]>("/chat/sessions"),
+  createSession: () => api.post<ChatSession>("/chat/sessions", {}),
+  renameSession: (id: string, title: string) =>
+    api.put<ChatSession>(`/chat/sessions/${id}`, { title }),
+  deleteSession: (id: string) => api.delete<{ message: string }>(`/chat/sessions/${id}`),
+  messages: (id: string) => api.get<ChatMessage[]>(`/chat/sessions/${id}/messages`),
+  people: () => api.get<Person[]>("/chat/people"),
+};
+
+/** One event from the answer stream. */
+export type StreamEvent =
+  | { type: "user"; message: ChatMessage }
+  | { type: "status"; text: string }
+  | { type: "delta"; text: string }
+  | { type: "done"; message: ChatMessage; session: ChatSession }
+  | { type: "error"; detail: string };
+
+// Events end with a blank line. Servers may use either kind of line ending.
+const EVENT_END = /\r?\n\r?\n/;
+
+/** The JSON an event carries. Which fields are present depends on the event. */
+interface StreamPayload {
+  message?: ChatMessage;
+  session?: ChatSession;
+  text?: string;
+  detail?: string;
+}
+
+/** Turns one block of "event:" and "data:" lines into an event. Unknown blocks give null. */
+export function parseStreamEvent(block: string): StreamEvent | null {
+  let name = "";
+  const data: string[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    // Lines starting with ":" are keep-alive comments and match neither check.
+    if (line.startsWith("event:")) name = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+  }
+  if (!name || data.length === 0) return null;
+
+  let payload: StreamPayload | null;
+  try {
+    payload = JSON.parse(data.join("\n")) as StreamPayload | null;
+  } catch {
+    return null;
+  }
+  if (typeof payload !== "object" || payload === null) return null;
+
+  switch (name) {
+    case "user":
+      return payload.message ? { type: "user", message: payload.message } : null;
+    case "status":
+    case "delta":
+      return typeof payload.text === "string" ? { type: name, text: payload.text } : null;
+    case "done":
+      return payload.message && payload.session
+        ? { type: "done", message: payload.message, session: payload.session }
+        : null;
+    case "error":
+      return { type: "error", detail: typeof payload.detail === "string" ? payload.detail : "" };
+    default:
+      return null;
+  }
+}
+
+/** Reads the stream to its end, calling `onEvent` for each complete event in order. */
+async function readStream(response: Response, onEvent: (event: StreamEvent) => void) {
+  if (!response.body) throw new Error("The answer could not be read. Please try again.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    // A network chunk can stop in the middle of an event, so the unfinished part waits here.
+    const blocks = buffer.split(EVENT_END);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      const event = parseStreamEvent(block);
+      if (event) onEvent(event);
+    }
+    if (done) break;
+  }
+
+  const last = parseStreamEvent(buffer);
+  if (last) onEvent(last);
+}
+
+interface NewMessage {
+  content: string;
+  focus_id: string | null;
+}
+
+/**
+ * Sends a message and reports the answer piece by piece. Resolves when the stream ends.
+ * Rejects if the request fails or is stopped through `signal`.
+ */
+export async function streamAnswer(
+  sessionId: string,
+  message: NewMessage,
+  signal: AbortSignal,
+  onEvent: (event: StreamEvent) => void,
+): Promise<void> {
+  const response = await postForStream(`/chat/sessions/${sessionId}/messages`, message, signal);
+  await readStream(response, onEvent);
+}

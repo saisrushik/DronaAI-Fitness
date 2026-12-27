@@ -1,7 +1,7 @@
 """SQLAlchemy models are declared here and imported by Alembic for autogeneration."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     JSON,
@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     false,
@@ -28,8 +29,17 @@ JsonList = JSONB().with_variant(JSON(), "sqlite")
 JsonOrNull = JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
 
 
+# Conversations with the chat assistant are kept apart from the rest of the data, in their
+# own Postgres schema.
+CHAT_SCHEMA = "chat"
+
+
 def _pk() -> Mapped[uuid.UUID]:
     return mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class User(Base):
@@ -399,3 +409,49 @@ __all__ = [
     "WeeklyReview",
     "WorkoutDietPlan",
 ]
+
+
+class ChatSession(Base):
+    """One conversation with the chat assistant. Customers and coaches both have them."""
+
+    __tablename__ = "sessions"
+    __table_args__ = {"schema": CHAT_SCHEMA}
+
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(80), nullable=False, default="New chat")
+    # The person the conversation is about, chosen with an @mention: a customer's ID when a
+    # coach is chatting, the coach's ID when a customer is. Checked again on every message,
+    # so an ID that is no longer allowed is simply ignored.
+    focus_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    # Set in Python, not by the database, so messages written in the same second keep their order.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    messages: Mapped[list["ChatMessage"]] = relationship(
+        back_populates="session", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ChatMessage(Base):
+    """One turn of a conversation: what the user asked, or what the assistant answered."""
+
+    __tablename__ = "messages"
+    __table_args__ = {"schema": CHAT_SCHEMA}
+
+    id: Mapped[uuid.UUID] = _pk()
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(f"{CHAT_SCHEMA}.sessions.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(10), nullable=False)  # "user" | "assistant"
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # complete | stopped (the user stopped it partway) | blocked (replaced by a safety check)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="complete")
+    # For answers: the model, the tools it used, token counts, the safety check and the trace ID.
+    meta: Mapped[dict | None] = mapped_column(JsonOrNull)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+    session: Mapped[ChatSession] = relationship(back_populates="messages")
+
