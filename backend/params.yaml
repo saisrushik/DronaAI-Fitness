@@ -126,12 +126,14 @@ plans:
 chat:
   # Released prompts are never edited. Add chat_customer_v2.md and change the version here.
   prompt_versions:
-    customer: v1
-    coach: v1
+    customer: v2
+    coach: v2
 
   # A little more varied than plan drafts, which use llm.temperature.
   temperature: 0.4
-  max_output_tokens: 1024
+  # Includes the model's own reasoning, which can take several hundred tokens before the
+  # answer starts. An answer cut off at this limit is not shown: the next provider is asked.
+  max_output_tokens: 3072
 
   # Earlier messages of the same session sent with each new question, so the conversation
   # keeps its context. Older ones are left out to keep the cost of a long session steady.
@@ -154,6 +156,10 @@ chat:
   safety:
     model: sarvam-prism
     block_threshold: 0.5
+    # A customer who reports an injury or pain has their coach alerted without being asked.
+    # The assistant does this itself; as a backstop, Prism also reads every customer message,
+    # and at or above this probability that it reports an injury, the alert is sent anyway.
+    injury_alert_threshold: 0.7
     # When Prism cannot be reached: "block" sends nothing, "allow" sends the answer unchecked.
     when_unavailable: block
 

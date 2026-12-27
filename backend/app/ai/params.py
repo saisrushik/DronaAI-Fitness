@@ -144,6 +144,7 @@ class ChatSafetyParams(_Section):
 
     model: str = Field(min_length=1)
     block_threshold: float = Field(gt=0, lt=1)
+    injury_alert_threshold: float = Field(gt=0, lt=1)
     # What happens to an answer when the check itself cannot be made.
     when_unavailable: Literal["block", "allow"]
 

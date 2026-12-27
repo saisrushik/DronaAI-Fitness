@@ -549,6 +549,8 @@ class CustomerRequestResponse(BaseModel):
     requested_meals: list[dict] | None
     approved_meals: list[dict] | None
     coach_note: str
+    # What the chat assistant answered, when it raised the request for the customer.
+    ai_answer: str | None = None
     created_at: datetime
     resolved_at: datetime | None
 

@@ -2,21 +2,31 @@
 
     emergency screen -> agent (looks facts up with tools) -> Prism safety check -> answer
 
+Alongside, for a customer who has a coach, the coach is alerted without being asked when the
+message reports an injury: by the agent (the `report_injury` tool), and as a backstop by
+Prism's own reading of the message.
+
 The answer is returned whole. The API sends it to the browser in pieces only after it has
 passed the check, so nothing unchecked is ever shown.
+
+Everything here runs inside one LangSmith trace, `chat_turn`: the agent's steps, the Prism
+injury check and the Prism safety check are its children.
 """
 
+import asyncio
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langsmith import traceable
 
 from app.ai import prompts, service
-from app.ai.chat import safety
+from app.ai.chat import alerts, safety
 from app.ai.chat.agent import build_agent
+from app.ai.chat.languages import ENGLISH, LANGUAGES, language_name
 from app.ai.chat.tools import ChatScope, tools_for
 from app.ai.config import ai_settings
 from app.ai.gateway.errors import AllProvidersFailed
@@ -28,6 +38,7 @@ from app.ai.tracing import configure_tracing, customer_tag
 from app.db.models import ChatMessage
 
 _NO_ANSWER = "I could not finish looking that up. Please ask again, perhaps in a simpler way."
+_COACH_ALERTED = "Your coach has been alerted."
 # **bold**, *italic* and # headings. A lone asterisk, as in "3 * 12", is left alone.
 _EMPHASIS = re.compile(r"(?<![\w*])\*{1,2}([^*\n]+?)\*{1,2}(?![\w*])")
 _HEADING = re.compile(r"^#{1,6}\s+", re.MULTILINE)
@@ -70,27 +81,59 @@ def chat_unavailable_reason() -> str | None:
     return None if ai_settings.AI_ENABLED else "The chat assistant is switched off."
 
 
+# --- What the model is told ---
+
+
 def _focus_line(scope: ChatScope) -> str:
-    if scope.role == "coach":
+    """Who the conversation is about. For a coach, also which customers can be looked up."""
+    if scope.role == "customer":
         if scope.focus is None:
-            return (
-                "No customer is selected. If the coach asks about one customer's profile, plans "
-                "or progress, ask them to type @ and choose that customer."
-            )
-        return (
-            f"The coach has selected their customer {scope.focus.name}. Questions are about "
-            "that customer unless the coach says otherwise. Use the get_customer tools."
-        )
-    if scope.focus is not None:
+            return ""
         return (
             f"They have mentioned their coach, {scope.focus.name}. "
             "Use get_my_coach for facts about the coach."
         )
-    return ""
+    customers = [person for person in scope.people if person.kind == "customer"]
+    if not customers:
+        return (
+            "No customer has been selected in this conversation. If the coach asks about one "
+            "customer's profile, plans or progress, ask them to type @ and choose that customer."
+        )
+    listed = ", ".join(f"{person.name} ({person.handle})" for person in customers)
+    if scope.focus is not None:
+        now = f"The coach is asking about {scope.focus.name} now, unless the message says otherwise."
+    else:
+        now = (
+            "No one is selected right now. Work out from the conversation which of them a "
+            'question such as "and his diet plan?" is about, and ask if it is not clear.'
+        )
+    return (
+        f"Customers the coach has selected in this conversation: {listed}. Look each one up "
+        f"with the get_customer tools, passing the short name in brackets. {now}"
+    )
+
+
+def _language_line(code: str | None) -> str:
+    name = language_name(code)
+    if name == LANGUAGES[ENGLISH]:
+        return (
+            "Always answer in English, whatever language the message is written in. "
+            "Do not mix in words or sentences from another language."
+        )
+    return (
+        f"Always answer in {name}, written in its own script, whatever language the message is "
+        "written in. Do not mix in sentences from another language. The names of exercises and "
+        "foods may stay as they are written in the plan."
+    )
 
 
 def _conversation(scope: ChatScope, history: list[ChatMessage], question: str) -> list[BaseMessage]:
-    system = prompts.chat_system(scope.role, first_name=scope.user.first_name, focus=_focus_line(scope))
+    system = prompts.chat_system(
+        scope.role,
+        first_name=scope.user.first_name,
+        focus=_focus_line(scope),
+        language=_language_line(scope.language),
+    )
     earlier: list[BaseMessage] = [
         HumanMessage(content=m.content) if m.role == "user" else AIMessage(content=m.content)
         for m in history
@@ -103,6 +146,9 @@ def _plain(text: str) -> str:
     return _HEADING.sub("", _EMPHASIS.sub(r"\1", text)).strip()
 
 
+# --- One turn ---
+
+
 async def answer(
     scope: ChatScope,
     history: list[ChatMessage],
@@ -112,63 +158,156 @@ async def answer(
 ) -> ChatAnswer:
     """`history` is the session's earlier messages, oldest first. `notify` receives short
     lines for the user about what the assistant is doing."""
+    configure_tracing(ai_settings)
+    run_id = uuid.uuid4()
+    result = await _turn(
+        scope,
+        history,
+        question,
+        notify,
+        langsmith_extra={
+            "run_id": run_id,
+            "tags": ["chat", scope.role],
+            "metadata": {
+                "feature": "chat",
+                "prompt": prompts.chat_prompt_id(scope.role),
+                "session": str(session_id),
+                "user": customer_tag(scope.user.id),
+            },
+        },
+    )
+    result.meta["trace_id"] = str(run_id)
+    return result
+
+
+def _turn_inputs(inputs: dict) -> dict:
+    """What the trace shows went in: the question and the choices made, not the database."""
+    scope: ChatScope = inputs["scope"]
+    return {
+        "question": inputs["question"],
+        "role": scope.role,
+        "answer_language": language_name(scope.language),
+        "selected": scope.focus.name if scope.focus else None,
+        "earlier_messages": len(inputs["history"]),
+    }
+
+
+def _turn_output(result: ChatAnswer) -> dict:
+    return {
+        "answer": result.text,
+        "status": result.status,
+        "rule": result.rule,
+        "coach_alert": result.meta.get("coach_alert"),
+    }
+
+
+@traceable(run_type="chain", name="chat_turn", process_inputs=_turn_inputs, process_outputs=_turn_output)
+async def _turn(
+    scope: ChatScope, history: list[ChatMessage], question: str, notify: Callable[[str], None]
+) -> ChatAnswer:
+    customer = scope.user.customer
     emergency = safety.emergency_reply(question)
     if emergency:
-        return ChatAnswer(emergency, "complete", {"rule": "emergency"}, rule="emergency")
+        alerted = customer is not None and await alerts.report_emergency(scope.db, scope.user, customer)
+        text = f"{emergency}\n\n{_COACH_ALERTED}" if alerted else emergency
+        return ChatAnswer(text, "complete", {"rule": "emergency"}, rule="emergency")
 
     gateway = get_chat_gateway()
     if not gateway.provider_names:
         raise ChatUnavailable("The chat assistant is not set up yet: no AI provider has a key.")
 
-    configure_tracing(ai_settings)
+    reviewer = get_reviewer()
+    # Prism reads the message for an injury while the agent works, so it costs no time.
+    watching = customer is not None and customer.coach_id is not None
+    injury_check = asyncio.ensure_future(safety.injury_probability(reviewer, question)) if watching else None
+    try:
+        try:
+            text, meta = await _draft(scope, gateway, history, question, notify)
+        except AllProvidersFailed as exc:
+            # The coach still hears about an injury when no model could answer.
+            await _backstop_alert(scope, question, injury_check)
+            raise ChatUnavailable(
+                "The assistant could not answer just now. Please try again in a minute."
+            ) from exc
+        await _backstop_alert(scope, question, injury_check)
+    finally:
+        if injury_check is not None and not injury_check.done():
+            injury_check.cancel()
+
+    if not text:
+        return await _with_alert(scope, ChatAnswer(_NO_ANSWER, "complete", meta))
+    notify("Checking the answer")
+    verdict = await safety.check_answer(reviewer, question, text)
+    meta["safety"] = verdict.to_dict()
+    if verdict.allowed:
+        checked = ChatAnswer(text, "complete", meta)
+    elif not verdict.checked:
+        checked = ChatAnswer(safety.UNCHECKED_REPLY, "blocked", meta, rule="safety_check_unavailable")
+    else:
+        checked = ChatAnswer(safety.BLOCKED_REPLY, "blocked", meta, rule=verdict.flagged[0])
+    return await _with_alert(scope, checked)
+
+
+async def _draft(
+    scope: ChatScope,
+    gateway: LLMGateway,
+    history: list[ChatMessage],
+    question: str,
+    notify: Callable[[str], None],
+) -> tuple[str, dict]:
+    """Runs the agent. Returns its answer, not yet checked, and what is recorded about it.
+    The answer is empty when the model was still asking for tools as its lookups ran out."""
     tools = await tools_for(scope, service.get_retriever())
     agent = build_agent(
         gateway, tools, notify, params.chat.max_tool_rounds, params.chat.answer_budget_seconds
     )
-    run_id = uuid.uuid4()
-    prompt_id = prompts.chat_prompt_id(scope.role)
     notify("Thinking")
-    try:
-        state = await agent.ainvoke(
-            {"messages": _conversation(scope, history, question)},
-            config={
-                "run_id": run_id,
-                "run_name": "chat_turn",
-                "tags": ["chat", scope.role],
-                "metadata": {
-                    "feature": "chat",
-                    "prompt": prompt_id,
-                    "session": str(session_id),
-                    "user": customer_tag(scope.user.id),
-                },
-            },
-        )
-    except AllProvidersFailed as exc:
-        raise ChatUnavailable(
-            "The assistant could not answer just now. Please try again in a minute."
-        ) from exc
-
+    state = await agent.ainvoke(
+        {"messages": _conversation(scope, history, question)}, config={"run_name": "agent"}
+    )
     last = state["messages"][-1]
-    # Empty when the model was still asking for tools as its lookups ran out.
     text = "" if getattr(last, "tool_calls", None) else _plain(text_of(last))
     calls = state.get("gateway_calls", [])
     meta = {
-        "prompt": prompt_id,
-        "trace_id": str(run_id),
+        "prompt": prompts.chat_prompt_id(scope.role),
+        "language": language_name(scope.language),
         "provider": calls[-1]["provider"] if calls else "",
         "model": calls[-1]["model"] if calls else "",
         "tools": state.get("tools_used", []),
         "input_tokens": sum(call["input_tokens"] for call in calls),
         "output_tokens": sum(call["output_tokens"] for call in calls),
     }
-    if not text:
-        return ChatAnswer(_NO_ANSWER, "complete", meta)
+    return text, meta
 
-    notify("Checking the answer")
-    verdict = await safety.check_answer(get_reviewer(), question, text)
-    meta["safety"] = verdict.to_dict()
-    if verdict.allowed:
-        return ChatAnswer(text, "complete", meta)
-    if not verdict.checked:
-        return ChatAnswer(safety.UNCHECKED_REPLY, "blocked", meta, rule="safety_check_unavailable")
-    return ChatAnswer(safety.BLOCKED_REPLY, "blocked", meta, rule=verdict.flagged[0])
+
+async def _backstop_alert(scope: ChatScope, question: str, injury_check: asyncio.Future | None) -> None:
+    """Alerts the coach when Prism reads the message as an injury report and the assistant
+    did not raise the alert itself. Not when the coach already has an injury report from
+    today: the message is then most likely a follow-up about the same injury."""
+    if injury_check is None:
+        return
+    probability = await injury_check
+    customer = scope.user.customer
+    if scope.alerts or probability < params.chat.safety.injury_alert_threshold:
+        return
+    if await alerts.injuries_reported_today(scope.db, customer):
+        return
+    request = await alerts.report_injury(scope.db, scope.user, customer, question)
+    if request is not None:
+        scope.alerts.append(request)
+
+
+async def _with_alert(scope: ChatScope, result: ChatAnswer) -> ChatAnswer:
+    """When the coach was alerted: makes sure the answer says so, and puts the answer on the
+    request for the coach to read."""
+    if not scope.alerts:
+        return result
+    text = result.text
+    # Added only to English text, so an answer in another language is not left half in English.
+    in_english = result.status == "blocked" or language_name(scope.language) == LANGUAGES[ENGLISH]
+    if in_english and "alert" not in text.lower():
+        text = f"{text}\n\n{alerts.ACKNOWLEDGEMENT}"
+    request = scope.alerts[0]
+    if result.status == "complete":
+        await alerts.attach_answer(scope.db, request, text)
+    return replace(result, text=text, meta={**result.meta, "coach_alert": str(request.id)})

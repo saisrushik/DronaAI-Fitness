@@ -15,6 +15,8 @@ from app.schemas.chat import TITLE_MAX_CHARS, ChatSessionResponse, Person
 
 NEW_TITLE = "New chat"
 COACH_HANDLE = "coach"
+# "@alex" in a message, but not the @ inside an email address.
+_MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9]+)")
 
 
 # --- People who can be mentioned ---
@@ -61,30 +63,59 @@ async def person_in_focus(db: AsyncSession, user: User, focus_id: uuid.UUID | No
     return next((person for person in await people_for(db, user) if person.id == focus_id), None)
 
 
+def mentioned_in(text: str, people: list[Person]) -> list[Person]:
+    """The people whose @handle is written in the text, in the order they first appear."""
+    by_handle = {person.handle: person for person in people}
+    found: dict[uuid.UUID, Person] = {}
+    for handle in _MENTION.findall(text):
+        person = by_handle.get(handle.lower())
+        if person is not None:
+            found.setdefault(person.id, person)
+    return list(found.values())
+
+
+async def people_in_conversation(db: AsyncSession, user: User, session: ChatSession) -> list[Person]:
+    """Everyone the user has mentioned in this session and may still ask about. A follow-up
+    such as "and his diet plan?" is about one of them even when it names nobody."""
+    people = await people_for(db, user)
+    if not people:
+        return []
+    asked = await db.scalars(
+        select(ChatMessage.content)
+        .where(ChatMessage.session_id == session.id, ChatMessage.role == "user")
+        .order_by(ChatMessage.created_at, ChatMessage.id)
+    )
+    mentioned = mentioned_in("\n".join(asked.all()), people)
+    selected = next((p for p in people if p.id == session.focus_id), None)
+    if selected is not None and selected not in mentioned:
+        mentioned.append(selected)
+    return mentioned
+
+
 # --- Sessions ---
 
 
-async def session_response(db: AsyncSession, user: User, session: ChatSession) -> ChatSessionResponse:
+def _session_response(session: ChatSession, people: list[Person]) -> ChatSessionResponse:
     return ChatSessionResponse(
         id=session.id,
         title=session.title,
-        focus=await person_in_focus(db, user, session.focus_id),
+        focus=next((person for person in people if person.id == session.focus_id), None),
+        language=session.language,
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
+
+
+async def session_response(db: AsyncSession, user: User, session: ChatSession) -> ChatSessionResponse:
+    return _session_response(session, await people_for(db, user))
 
 
 async def list_sessions(db: AsyncSession, user: User) -> list[ChatSessionResponse]:
     sessions = await db.scalars(
         select(ChatSession).where(ChatSession.user_id == user.id).order_by(ChatSession.updated_at.desc())
     )
-    people = {person.id: person for person in await people_for(db, user)}
-    return [
-        ChatSessionResponse(
-            id=s.id, title=s.title, focus=people.get(s.focus_id), created_at=s.created_at, updated_at=s.updated_at
-        )
-        for s in sessions.all()
-    ]
+    people = await people_for(db, user)
+    return [_session_response(session, people) for session in sessions.all()]
 
 
 async def get_session(db: AsyncSession, user: User, session_id: uuid.UUID) -> ChatSession | None:

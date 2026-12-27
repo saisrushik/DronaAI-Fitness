@@ -25,6 +25,8 @@ export interface CustomerRequest {
   requested_meals: RequestedMeal[] | null;
   approved_meals: { day: string; session: string; items: DietItem[] }[] | null;
   coach_note: string;
+  /** What the chat assistant told the customer, when the request came from a chat. */
+  ai_answer: string | null;
   created_at: string;
   resolved_at: string | null;
 }
@@ -36,19 +38,33 @@ export const REQUEST_TYPE_LABELS: Record<RequestType, string> = {
   query: "Query",
 };
 
-export const STATUS_LABELS: Record<RequestStatus, string> = {
+const STATUS_LABELS: Record<RequestStatus, string> = {
   pending: "Pending",
   approved: "Approved",
   rejected: "Declined",
   resolved: "Answered",
 };
 
-export const STATUS_STYLES: Record<RequestStatus, string> = {
+const STATUS_STYLES: Record<RequestStatus, string> = {
   pending: "bg-amber-100 text-amber-800",
   approved: "bg-emerald-100 text-emerald-800",
   rejected: "bg-slate-200 text-slate-700",
   resolved: "bg-indigo-100 text-indigo-800",
 };
+
+export const hasAiAnswer = (request: Pick<CustomerRequest, "ai_answer">) =>
+  !!request.ai_answer?.trim();
+
+/**
+ * The status label and colours to show for a request. A pending request that the chat assistant
+ * has answered gets its own label, but it is still pending: the coach can respond to it as usual.
+ */
+export function statusBadge(request: Pick<CustomerRequest, "status" | "ai_answer">) {
+  if (request.status === "pending" && hasAiAnswer(request)) {
+    return { label: "AI answered", style: "bg-violet-100 text-violet-800" };
+  }
+  return { label: STATUS_LABELS[request.status], style: STATUS_STYLES[request.status] };
+}
 
 export const TYPE_STYLES: Record<RequestType, string> = {
   meal: "bg-emerald-50 text-emerald-700",

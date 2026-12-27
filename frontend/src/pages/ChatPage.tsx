@@ -9,8 +9,8 @@ import { useChat } from "../hooks/useChat";
 import type { ChatSession } from "../lib/chat";
 
 const PLACEHOLDERS: Record<Role, string> = {
-  coach: "Ask anything. Type @ to ask about one of your customers",
-  customer: "Ask about your plan. Type @ to ask about your coach",
+  coach: "Ask anything. Type @ for a customer, # for the answer language",
+  customer: "Ask about your plan. Type @ for your coach, # for the answer language",
 };
 
 const SESSION_LIST_ID = "chat-sessions";
@@ -115,6 +115,8 @@ export default function ChatPage() {
           people={chat.people}
           focus={chat.focus}
           onFocusChange={chat.changeFocus}
+          language={chat.language}
+          onLanguageChange={chat.changeLanguage}
           error={chat.error}
         />
       </section>

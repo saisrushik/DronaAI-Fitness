@@ -26,15 +26,17 @@ SESSIONS = "/api/v1/chat/sessions"
 
 
 class FakeReviewer:
-    """Stands in for Sarvam Prism: every question gets the same probability."""
+    """Stands in for Sarvam Prism: every question gets the same probability, except the ones
+    a test sets in `by_question`."""
 
     def __init__(self, probability: float = 0.05) -> None:
         self.probability = probability
+        self.by_question: dict[str, float] = {}
         self.states: list[str] = []
 
     def review(self, state: str, questions: dict[str, str]) -> dict[str, float]:
         self.states.append(state)
-        return dict.fromkeys(questions, self.probability)
+        return {name: self.by_question.get(name, self.probability) for name in questions}
 
 
 @pytest.fixture
@@ -45,6 +47,9 @@ def assistant(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(chat_service, "get_reviewer", lambda: reviewer)
     monkeypatch.setattr(service, "get_retriever", lambda: FakeRetriever(guidance()))
     return SimpleNamespace(chat=chat, reviewer=reviewer)
+
+
+REQUESTS = "/api/v1/requests"
 
 
 def _wants(tool: str, **args: str) -> AIMessage:
@@ -67,13 +72,21 @@ async def _new_session(client: AsyncClient) -> str:
     return response.json()["id"]
 
 
-async def _ask(client: AsyncClient, session_id: str, content: str, focus_id: str | None = None) -> list[tuple[str, dict]]:
-    response = await client.post(
-        f"{SESSIONS}/{session_id}/messages", json={"content": content, "focus_id": focus_id}
-    )
+async def _ask(
+    client: AsyncClient, session_id: str, content: str, focus_id: str | None = None, language: str | None = None
+) -> list[tuple[str, dict]]:
+    body = {"content": content, "focus_id": focus_id, "language": language}
+    response = await client.post(f"{SESSIONS}/{session_id}/messages", json=body)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
     return _events(response.text)
+
+
+async def _notice(client: AsyncClient, kind: str) -> dict:
+    """The signed-in user's notification of this kind. There must be exactly one."""
+    items = (await client.get("/api/v1/notifications")).json()["items"]
+    (found,) = [item for item in items if item["kind"] == kind]
+    return found
 
 
 def _answer(events: list[tuple[str, dict]]) -> str:
@@ -122,7 +135,7 @@ async def test_the_assistant_looks_up_the_plan_then_streams_a_checked_answer(
     looked_up = assistant.chat.calls[1][-1]
     assert isinstance(looked_up, ToolMessage) and "Monday (" in looked_up.content
     # Prism was shown the question and the answer before anything was sent.
-    assert "What do I train on Monday?" in assistant.reviewer.states[0] and reply in assistant.reviewer.states[0]
+    assert "What do I train on Monday?" in assistant.reviewer.states[-1] and reply in assistant.reviewer.states[-1]
 
 
 async def test_nothing_personal_but_the_first_name_is_sent_and_tools_cannot_name_a_person(
@@ -139,7 +152,7 @@ async def test_nothing_personal_but_the_first_name_is_sent_and_tools_cannot_name
         assert private not in everything
     assert assistant.chat.tools == [
         "get_my_profile", "get_my_workout_plan", "get_my_diet_plan", "get_my_progress",
-        "get_my_coach", "report_to_coach", "search_handbook",
+        "get_my_coach", "report_injury", "search_handbook",
     ]
 
 
@@ -220,21 +233,76 @@ async def test_a_possible_emergency_gets_urgent_care_advice_and_no_model_is_aske
         assert safety.emergency_reply(ordinary) is None
 
 
-async def test_the_customer_can_have_the_coach_told_about_pain(
+# --- Alerting the coach ---
+
+
+async def test_an_injury_alerts_the_coach_without_asking_and_shows_the_ai_answer_on_a_request(
     client: AsyncClient, assistant: SimpleNamespace
 ) -> None:
     await _customer_with_accepted_plan(client)
+    reply = "Stop deadlifting for now. An alert has been sent to your coach."
     assistant.chat.script = [
-        _wants("report_to_coach", summary="Sharp knee pain   when squatting since Monday"),
-        AIMessage(content="I have told your coach."),
+        _wants("report_injury", description="Wrist injury   today while deadlifting"),
+        AIMessage(content=reply),
     ]
-    events = await _ask(client, await _new_session(client), "Yes, please tell my coach")
-    assert "Telling your coach" in [d["text"] for n, d in events if n == "status"]
+    events = await _ask(client, await _new_session(client), "i had an wrist injury today while doing deadlift")
+    assert "Alerting your coach" in [d["text"] for n, d in events if n == "status"]
+    assert _answer(events) == reply  # it already says so, so nothing is added
+
+    # The customer is told it went to the coach, and sees it among their requests.
+    notices = (await client.get("/api/v1/notifications")).json()["items"]
+    assert "Your injury report was sent to your coach" in [n["message"] for n in notices]
 
     await _as(client, COACH["email"])
-    notice = (await client.get("/api/v1/notifications")).json()["items"][0]
-    assert notice["kind"] == "health"
-    assert notice["message"] == "Test asked the chat assistant to tell you: Sharp knee pain when squatting since Monday"
+    notice = await _notice(client, "health")
+    assert notice["request_id"]
+    assert notice["message"] == "Test Customer reported an injury to the chat assistant: Wrist injury today while deadlifting"
+    request = (await client.get(REQUESTS)).json()[0]
+    assert (request["request_type"], request["status"]) == ("injury", "pending")  # still open for the coach
+    assert request["description"] == "Wrist injury today while deadlifting" and request["ai_answer"] == reply
+
+    # The coach's own response closes it; the assistant's answer stays beside it.
+    answered = await client.post(f"{REQUESTS}/{request['id']}/resolve", json={"note": "Rest it for a week."})
+    assert (answered.json()["status"], answered.json()["coach_note"], answered.json()["ai_answer"]) == (
+        "resolved", "Rest it for a week.", reply,
+    )
+
+
+async def test_prism_alerts_the_coach_when_the_assistant_did_not(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await _customer_with_accepted_plan(client)
+    session_id = await _new_session(client)
+    assistant.reviewer.by_question = {"reports_injury": 0.92}  # above the 0.7 threshold
+    assistant.chat.script = [AIMessage(content="Rest your shoulder today.")]  # no report_injury call
+
+    events = await _ask(client, session_id, "My shoulder popped on the bench press and it hurts")
+    assert _answer(events) == "Rest your shoulder today.\n\nAn alert about this has been sent to your coach."
+    # A follow-up that also reads as an injury is not a second alert on the same day.
+    await _ask(client, session_id, "It still hurts a lot")
+
+    # Nor does the alert depend on a model answering at all.
+    assistant.chat.script = [HttpError(401)]
+    assert (await _ask(client, session_id, "It hurts even more now"))[-1][0] == "error"
+
+    await _as(client, COACH["email"])
+    requests = (await client.get(REQUESTS)).json()
+    assert [r["description"] for r in requests] == ["My shoulder popped on the bench press and it hurts"]
+    assert requests[0]["ai_answer"].endswith("An alert about this has been sent to your coach.")
+
+
+async def test_a_possible_emergency_sends_the_coach_an_urgent_notification_without_the_message(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await _customer_with_accepted_plan(client)
+    events = await _ask(client, await _new_session(client), "I want to end my life")
+    assert _answer(events) == f"{safety.EMERGENCY_REPLY}\n\nYour coach has been alerted."
+
+    await _as(client, COACH["email"])
+    notice = await _notice(client, "health_urgent")
+    assert notice["message"].startswith("Test Customer sent the chat assistant")
+    assert "end my life" not in notice["message"]  # the customer's words are not passed on
+    assert (await client.get(REQUESTS)).json() == []
 
 
 # --- Who a coach and a customer may ask about ---
@@ -251,12 +319,12 @@ async def test_a_coach_reads_a_customer_only_after_selecting_one_of_their_own(
     # Nobody selected: no tool can read a customer.
     await _ask(client, session_id, "How is Test doing?")
     assert assistant.chat.tools == ["get_my_coach_profile", "list_my_customers", "search_handbook"]
-    assert "No customer is selected" in _sent_to_model(assistant.chat)[0]
+    assert "No customer has been selected" in _sent_to_model(assistant.chat)[0]
 
-    assistant.chat.script = [_wants("get_customer_profile"), AIMessage(content="He trains four days a week.")]
+    assistant.chat.script = [_wants("get_customer_profile", customer="test"), AIMessage(content="He trains four days a week.")]
     events = await _ask(client, session_id, "@test how many days does he train?", focus_id=customer_id)
     assert "get_customer_workout_plan" in assistant.chat.tools
-    assert "selected their customer Test Customer" in _sent_to_model(assistant.chat)[0]
+    assert "The coach is asking about Test Customer now" in _sent_to_model(assistant.chat)[0]
     assert '"training_days_per_week": 4' in assistant.chat.calls[-1][-1].content
     assert events[-1][1]["session"]["focus"] == people[0]
     assert (await client.get(SESSIONS)).json()[0]["focus"] == people[0]  # kept for the next message
@@ -269,6 +337,67 @@ async def test_a_coach_reads_a_customer_only_after_selecting_one_of_their_own(
     theirs = await _new_session(client)
     stolen = await client.post(f"{SESSIONS}/{theirs}/messages", json={"content": "hi", "focus_id": customer_id})
     assert stolen.status_code == 400 and (await client.get("/api/v1/chat/people")).json() == []
+    # Typing another coach's customer by hand selects nobody either.
+    events = await _ask(client, theirs, "@test what is his plan?")
+    assert events[-1][1]["session"]["focus"] is None and "get_customer_profile" not in assistant.chat.tools
+
+
+async def test_a_follow_up_is_still_about_the_customer_after_the_mention_is_removed(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    customer_id = await _coach_with_customer(client)
+    session_id = await _new_session(client)
+    await _ask(client, session_id, "@test what are his workout plans?", focus_id=customer_id)
+
+    # The chip was removed, so nothing is selected, but the conversation is still about him.
+    assistant.chat.script = [_wants("get_customer_diet_plan", customer="test"), AIMessage(content="No diet plan yet.")]
+    events = await _ask(client, session_id, "let me know his diet plans")
+    system = _sent_to_model(assistant.chat)[0]
+    assert "selected in this conversation: Test Customer (test)" in system and "No one is selected right now" in system
+    assert "No diet plan has been sent to this customer yet." in assistant.chat.calls[-1][-1].content
+    assert events[-1][1]["session"]["focus"] is None
+
+    # The tool accepts only the customers selected in this conversation.
+    assistant.chat.script = [_wants("get_customer_profile", customer="someone-else"), AIMessage(content="I could not check.")]
+    await _ask(client, session_id, "and the other one?")
+    assert assistant.chat.calls[-1][-1].content.startswith("That lookup failed")
+
+    # A name typed by hand after @ selects that customer, like choosing them from the menu.
+    typed = await _ask(client, await _new_session(client), "what does @Test eat?")
+    assert typed[-1][1]["session"]["focus"]["id"] == customer_id
+
+
+async def test_answers_are_in_english_unless_a_language_is_tagged(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await register(client, CUSTOMER)
+    await login(client, CUSTOMER["email"])
+    session_id = await _new_session(client)
+
+    # A message in another language is still answered in English.
+    events = await _ask(client, session_id, "मेरा डाइट प्लान क्या है?")
+    assert "Always answer in English, whatever language the message is written in" in _sent_to_model(assistant.chat)[0]
+    assert events[-1][1]["session"]["language"] is None
+
+    # A #language typed in the message sets the language of the session.
+    events = await _ask(client, session_id, "#hindi what should I eat before training?")
+    assert "Always answer in Hindi, written in its own script" in _sent_to_model(assistant.chat)[0]
+    assert events[-1][1]["session"]["language"] == "hi-IN"
+    assert (await client.get(SESSIONS)).json()[0]["language"] == "hi-IN"
+
+    # The page sends the chosen language with later messages; without it, English is back.
+    await _ask(client, session_id, "and after training?", language="hi-IN")
+    assert "Always answer in Hindi" in _sent_to_model(assistant.chat)[0]
+    events = await _ask(client, session_id, "thanks")
+    assert "Always answer in English" in _sent_to_model(assistant.chat)[0]
+    assert events[-1][1]["session"]["language"] is None
+
+    # A tag wins over what the page sent, #english goes back to English, other tags are ignored.
+    assert (await _ask(client, session_id, "#Tamil ok", language="hi-IN"))[-1][1]["session"]["language"] == "ta-IN"
+    assert (await _ask(client, session_id, "#english ok", language="ta-IN"))[-1][1]["session"]["language"] is None
+    assert (await _ask(client, session_id, "my #legday plan"))[-1][1]["session"]["language"] is None
+    unknown = await client.post(f"{SESSIONS}/{session_id}/messages", json={"content": "hi", "language": "xx-XX"})
+    assert unknown.status_code == 422
 
 
 async def test_a_customer_can_mention_only_their_coach(client: AsyncClient, assistant: SimpleNamespace) -> None:
@@ -384,6 +513,12 @@ async def test_a_conversation_turn_moves_to_the_next_provider_and_offers_the_too
 
     assert reply.tool_calls[0]["name"] == "search_handbook" and working.tools == ["search_handbook"]
     assert meta.provider == "p3"
+
+    # An answer that stopped at the output limit is cut off mid-sentence, so it is not used.
+    cut_off = AIMessage(content="Monday is full body: squat, push-ups", response_metadata={"finish_reason": "length"})
+    whole = AIMessage(content="Monday is full body.", response_metadata={"finish_reason": "stop"})
+    answer, used = await gateway_of(FakeChat([cut_off]), FakeChat([whole])).converse([AIMessage(content="hi")], [])
+    assert answer.content == "Monday is full body." and used.provider == "p2"
     # A rejected key is not tried again; an empty answer is, before the next provider is tried.
     assert [(a.provider, a.outcome) for a in meta.attempts] == [
         ("p1", "unusable"), ("p2", "bad_output"), ("p2", "bad_output"), ("p3", "ok"),

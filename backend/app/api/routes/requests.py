@@ -18,22 +18,11 @@ from app.schemas.user import (
     DietChangeApproval,
     MealRequestCreate,
 )
+from app.services.customer_requests import LABELS, raise_request
 from app.services.plan_generator import apply_meal_changes, find_meal, meal_diff
 
 router = APIRouter(prefix="/requests", tags=["requests"])
 
-LABELS = {
-    "meal": "meal request",
-    "workout": "workout change request",
-    "injury": "injury report",
-    "query": "question",
-}
-CREATED = {
-    "meal": "sent a meal request",
-    "workout": "requested a workout change",
-    "injury": "reported an injury",
-    "query": "asked a question",
-}
 RESOLVED = {"approved": "approved", "rejected": "declined", "resolved": "responded to"}
 
 _LOADS = (
@@ -70,6 +59,7 @@ def _response(request: CustomerRequest) -> CustomerRequestResponse:
         requested_meals=_requested_meals(request),
         approved_meals=request.approved_meals,
         coach_note=request.coach_note,
+        ai_answer=request.ai_answer,
         created_at=request.created_at,
         resolved_at=request.resolved_at,
     )
@@ -103,26 +93,7 @@ async def _submit(
     db: AsyncSession, user: User, customer: Customer, request: CustomerRequest
 ) -> CustomerRequestResponse:
     """Saves the request and notifies both the coach and the customer."""
-    db.add(request)
-    await db.flush()
-
-    coach_user_id = await db.scalar(select(Coach.user_id).where(Coach.id == customer.coach_id))
-    db.add_all(
-        [
-            Notification(
-                user_id=coach_user_id,
-                request_id=request.id,
-                customer_id=customer.id,
-                kind="health" if request.request_type == "injury" else "general",
-                message=f"{user.full_name} {CREATED[request.request_type]}",
-            ),
-            Notification(
-                user_id=user.id,
-                request_id=request.id,
-                message=f"Your {LABELS[request.request_type]} was sent to your coach",
-            ),
-        ]
-    )
+    await raise_request(db, user, customer, request)
     await db.commit()
     return _response(await _load(db, request.id))
 

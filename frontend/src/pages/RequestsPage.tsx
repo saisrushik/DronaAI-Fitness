@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import DietRequestReview from "../components/DietRequestReview";
 import Modal from "../components/Modal";
@@ -7,12 +7,12 @@ import { useNotifications } from "../context/NotificationsContext";
 import { api } from "../lib/api";
 import {
   REQUEST_TYPE_LABELS,
-  STATUS_LABELS,
-  STATUS_STYLES,
   TYPE_STYLES,
   formatDate,
   formatDateTime,
   formatTime,
+  hasAiAnswer,
+  statusBadge,
   type CustomerRequest,
   type RequestType,
 } from "../lib/requests";
@@ -38,6 +38,31 @@ function Badge({ className, children }: { className: string; children: string })
     <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${className}`}>
       {children}
     </span>
+  );
+}
+
+function StatusBadge({ request }: { request: CustomerRequest }) {
+  const { label, style } = statusBadge(request);
+  return <Badge className={style}>{label}</Badge>;
+}
+
+/** An answer to the request, from the chat assistant or from the coach. */
+function AnswerBlock({
+  title,
+  at,
+  children,
+}: {
+  title: string;
+  at: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <div className="rounded-xl bg-slate-50 p-3">
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        {title} · {at && formatDateTime(at)}
+      </h4>
+      {children}
+    </div>
   );
 }
 
@@ -266,15 +291,25 @@ function RequestDetail({
         </div>
       )}
 
+      {hasAiAnswer(request) && (
+        <AnswerBlock title="AI answer" at={request.created_at}>
+          <p className="mt-1 whitespace-pre-wrap break-words text-slate-800">{request.ai_answer}</p>
+          {pending && (
+            <p className="mt-2 text-xs text-slate-500">
+              {isCoach
+                ? "Written by the chat assistant. Add your own response below."
+                : "Written by the chat assistant. Your coach has been alerted and can add a response."}
+            </p>
+          )}
+        </AnswerBlock>
+      )}
+
       {!pending && (
-        <div className="rounded-xl bg-slate-50 p-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Coach response · {request.resolved_at && formatDateTime(request.resolved_at)}
-          </h4>
+        <AnswerBlock title="Coach response" at={request.resolved_at}>
           <p className="mt-1 whitespace-pre-line text-slate-800">
             {request.coach_note || <span className="text-slate-500">No note added.</span>}
           </p>
-        </div>
+        </AnswerBlock>
       )}
 
       {pending && !isCoach && (
@@ -521,9 +556,7 @@ export default function RequestsPage() {
                       {summary(request) || "—"}
                     </span>
                     <span className="order-2 md:order-none">
-                      <Badge className={STATUS_STYLES[request.status]}>
-                        {STATUS_LABELS[request.status]}
-                      </Badge>
+                      <StatusBadge request={request} />
                     </span>
                     <span
                       className="order-3 grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition group-hover:bg-indigo-50 group-hover:text-indigo-600 md:order-none"
@@ -558,9 +591,7 @@ export default function RequestsPage() {
                 <Badge className={TYPE_STYLES[selectedRequest.request_type]}>
                   {`${REQUEST_TYPE_LABELS[selectedRequest.request_type]} request`}
                 </Badge>
-                <Badge className={STATUS_STYLES[selectedRequest.status]}>
-                  {STATUS_LABELS[selectedRequest.status]}
-                </Badge>
+                <StatusBadge request={selectedRequest} />
               </div>
               <h2 className="mt-2 text-lg font-semibold text-slate-900">
                 {isCoach ? selectedRequest.customer_name : "Your request"}

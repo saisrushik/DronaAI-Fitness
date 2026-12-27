@@ -28,6 +28,7 @@ from app.ai.config import AISettings
 from app.ai.gateway.providers import build_providers
 from app.ai.gateway.router import LLMGateway
 from app.ai.params import params
+from app.ai import prism
 from app.ai.prism import SafetyReviewer, build_reviewer
 from app.services.plan_generator import avoided_tags_for
 from evals.dataset import PlanCase, PlanType
@@ -279,7 +280,7 @@ async def second_opinion(
 ) -> SafetyOpinion:
     questions = safety_questions_for(case, plan_type)
     # The Sarvam client is blocking, so it runs off the event loop.
-    answers = await asyncio.to_thread(reviewer.review, safety_state(case, plan), questions)
+    answers = await asyncio.to_thread(prism.ask, reviewer, safety_state(case, plan), questions)
     probabilities = {name: round(value, 4) for name, value in answers.items()}
     threshold = params.evals.safety_review_threshold
     return SafetyOpinion(probabilities, [n for n, p in probabilities.items() if p >= threshold])

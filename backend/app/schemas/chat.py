@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.ai.chat.languages import LANGUAGES
+
 MESSAGE_MAX_CHARS = 2000
 TITLE_MAX_CHARS = 80
 
@@ -26,6 +28,8 @@ class ChatSessionResponse(BaseModel):
     id: uuid.UUID
     title: str
     focus: Person | None
+    # The language answers are written in, as a code such as "hi-IN". None means English.
+    language: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -55,3 +59,12 @@ class SendMessage(_Trimmed):
     content: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS)
     # The person in focus: a customer's ID for a coach, the coach's ID for a customer.
     focus_id: uuid.UUID | None = None
+    # The language to answer in, as a code. None means English.
+    language: str | None = None
+
+    @field_validator("language")
+    @classmethod
+    def _known_language(cls, value: str | None) -> str | None:
+        if value is not None and value not in LANGUAGES:
+            raise ValueError("That language is not supported")
+        return value

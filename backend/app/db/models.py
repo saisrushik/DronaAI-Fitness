@@ -239,6 +239,9 @@ class CustomerRequest(Base):
     # Same shape, but each item carries quantity, calories and macros set by the coach.
     approved_meals: Mapped[list | None] = mapped_column(JsonList)
     coach_note: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    # Set when the chat assistant raised the request (an injury the customer told it about):
+    # what the assistant answered. The request stays pending until the coach responds.
+    ai_answer: Mapped[str | None] = mapped_column(Text)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -426,6 +429,9 @@ class ChatSession(Base):
     # coach is chatting, the coach's ID when a customer is. Checked again on every message,
     # so an ID that is no longer allowed is simply ignored.
     focus_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    # The language answers are written in, chosen with a #hashtag, as a code such as "hi-IN".
+    # Empty means English.
+    language: Mapped[str | None] = mapped_column(String(10))
     # Set in Python, not by the database, so messages written in the same second keep their order.
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)

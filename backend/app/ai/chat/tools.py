@@ -1,39 +1,44 @@
 """The tools the assistant can call, built for one user and one message.
 
 Nothing about the user is put in the prompt except their first name. The assistant has to
-ask for what it needs, and each tool is bound to data that user may see: a customer's tools
-read only that customer; a coach's customer tools exist only while one of their own customers
-is selected, and read only that customer. The model cannot widen this by what it writes,
-because no tool takes a person as an argument.
+ask for what it needs, and each tool can read only what that user may see:
+
+- a customer's tools read that customer and nobody else, and take no person as an argument;
+- a coach's customer tools take one argument, the customer, and accept only the short names
+  of the coach's own customers that the coach has selected in this conversation. Anything
+  else the model writes there is refused before a query is made.
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
 from typing import Literal
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field, create_model
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.chat import lookups
+from app.ai.chat import alerts, lookups
 from app.ai.graphs.workflow import Retriever
 from app.ai.params import params
-from app.db.models import Coach, Customer, Notification, User
+from app.db.models import Coach, Customer, CustomerRequest, User
 from app.schemas.chat import Person
-
-REPORTS_PER_DAY = 3
-_REPORT_PREFIX = "asked the chat assistant to tell you"
 
 
 @dataclass(frozen=True)
 class ChatScope:
-    """Who is chatting, and the person they selected with an @mention (already checked)."""
+    """Who is chatting, and what they have chosen in this conversation (already checked)."""
 
     db: AsyncSession
     user: User
+    # The person selected right now with an @mention, shown as a chip above the message box.
     focus: Person | None = None
+    # Everyone mentioned so far in this session. A follow-up may be about any of them.
+    people: list[Person] = field(default_factory=list)
+    # The language to answer in, as a code. None means English.
+    language: str | None = None
+    # Injury requests raised with the coach while this message was being answered.
+    alerts: list[CustomerRequest] = field(default_factory=list)
 
     @property
     def role(self) -> str:
@@ -55,9 +60,9 @@ class _HandbookSearch(BaseModel):
     query: str = Field(description="What to look for, in a few words", min_length=3, max_length=200)
 
 
-class _CoachReport(BaseModel):
-    summary: str = Field(
-        description="What the coach needs to know, in one or two sentences, in the customer's own terms",
+class _InjuryReport(BaseModel):
+    description: str = Field(
+        description="What happened, in one sentence: the body part, the exercise and when",
         min_length=5,
         max_length=400,
     )
@@ -93,95 +98,87 @@ def _handbook_tool(retriever: Retriever) -> ChatTool:
     )
 
 
-def _customer_data_tools(
-    db: AsyncSession, customer: Customer, whose: str, prefix: str, for_coach: bool
-) -> list[ChatTool]:
-    """Profile, plans and progress of one customer. `whose` words the descriptions."""
-    plan = lookups.coach_plan_text if for_coach else lookups.customer_plan_text
+# --- A customer's own tools ---
 
+
+def _own_data_tools(db: AsyncSession, customer: Customer) -> list[ChatTool]:
     async def profile() -> str:
         return lookups.profile_text(customer)
 
     async def workout_plan() -> str:
-        return await plan(db, customer, "workout")
+        return await lookups.customer_plan_text(db, customer, "workout")
 
     async def diet_plan() -> str:
-        return await plan(db, customer, "diet")
+        return await lookups.customer_plan_text(db, customer, "diet")
 
     async def progress() -> str:
         return await lookups.progress_text(db, customer, params.chat.progress_days)
 
     return [
         _tool(
-            f"{prefix}_profile",
-            f"{whose} goal, level, diet type, allergies, injuries, medical conditions and "
-            "daily calorie and macro targets.",
+            "get_my_profile",
+            "The customer's own goal, level, diet type, allergies, injuries, medical conditions "
+            "and daily calorie and macro targets.",
             "Reading the profile",
             profile,
         ),
         _tool(
-            f"{prefix}_workout_plan",
-            f"{whose} current workout plan: every training day with its exercises, sets and reps.",
+            "get_my_workout_plan",
+            "The customer's own current workout plan: every training day with its exercises, sets and reps.",
             "Reading the workout plan",
             workout_plan,
         ),
         _tool(
-            f"{prefix}_diet_plan",
-            f"{whose} current diet plan: the targets and every day's meals with portions.",
+            "get_my_diet_plan",
+            "The customer's own current diet plan: the targets and every day's meals with portions.",
             "Reading the diet plan",
             diet_plan,
         ),
         _tool(
-            f"{prefix}_progress",
-            f"{whose} recent check-ins (workouts, meals, mood, energy, sleep) and weight change.",
+            "get_my_progress",
+            "The customer's own recent check-ins (workouts, meals, mood, energy, sleep) and weight change.",
             "Reading recent progress",
             progress,
         ),
     ]
 
 
-def _report_tool(db: AsyncSession, user: User, customer: Customer, coach_user_id: object) -> ChatTool:
-    async def report_to_coach(summary: str) -> str:
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        sent = await db.scalar(
-            select(func.count())
-            .select_from(Notification)
-            .where(
-                Notification.customer_id == customer.id,
-                Notification.created_at >= since,
-                Notification.message.contains(_REPORT_PREFIX),
+def _injury_tool(scope: ChatScope, customer: Customer) -> ChatTool:
+    async def report_injury(description: str) -> str:
+        if scope.alerts:
+            return "The coach has already been alerted about this."
+        request = await alerts.report_injury(scope.db, scope.user, customer, description)
+        if request is None:
+            return (
+                "The coach has already been alerted several times today, so no new alert was "
+                "sent. Tell the customer to contact their coach directly."
             )
+        scope.alerts.append(request)
+        return (
+            "An alert has been sent to the coach. Tell the customer that their coach has been "
+            "alerted. Do not ask whether to send it."
         )
-        if (sent or 0) >= REPORTS_PER_DAY:
-            return "The coach has already been told several times today. Suggest speaking to the coach directly."
-        message = f"{user.first_name} {_REPORT_PREFIX}: {' '.join(summary.split())}"
-        db.add(
-            Notification(user_id=coach_user_id, customer_id=customer.id, kind="health", message=message[:600])
-        )
-        # Saved at once: the coach must hear about it even if the rest of the answer is lost.
-        await db.commit()
-        return "The coach has been notified."
 
     return _tool(
-        "report_to_coach",
-        "Send the coach a notification about pain, an injury or a health worry. "
-        "Use it only after the customer has said yes to telling their coach.",
-        "Telling your coach",
-        report_to_coach,
-        _CoachReport,
+        "report_injury",
+        "Alert the coach that the customer is hurt. Call it at once, without asking, when the "
+        "customer says they are injured or in pain now. Not for a general question about "
+        "injuries, an injury already in the profile or already reported in this conversation, "
+        "or ordinary muscle soreness.",
+        "Alerting your coach",
+        report_injury,
+        _InjuryReport,
     )
 
 
 async def _customer_tools(scope: ChatScope, customer: Customer) -> list[ChatTool]:
-    db = scope.db
-    tools = _customer_data_tools(db, customer, "The customer's own", "get_my", for_coach=False)
+    tools = _own_data_tools(scope.db, customer)
     if customer.coach_id is None:
         return tools
 
     async def my_coach() -> str:
-        return await lookups.coach_text(db, customer.coach_id)
+        return await lookups.coach_text(scope.db, customer.coach_id)
 
-    coach_user_id = await db.scalar(select(Coach.user_id).where(Coach.id == customer.coach_id))
     return [
         *tools,
         _tool(
@@ -190,7 +187,76 @@ async def _customer_tools(scope: ChatScope, customer: Customer) -> list[ChatTool
             "Looking up your coach",
             my_coach,
         ),
-        _report_tool(db, scope.user, customer, coach_user_id),
+        _injury_tool(scope, customer),
+    ]
+
+
+# --- A coach's tools ---
+
+
+async def _selected_customers(scope: ChatScope, coach: Coach) -> dict[str, Customer]:
+    """The customers selected in this conversation, by the short name used after @.
+    Asked for with the coach's ID as well, so one who has left the roster is not found."""
+    handles = {person.id: person.handle for person in scope.people if person.kind == "customer"}
+    if not handles:
+        return {}
+    rows = await scope.db.scalars(
+        select(Customer).where(Customer.id.in_(handles), Customer.coach_id == coach.id)
+    )
+    return {handles[customer.id]: customer for customer in rows.all()}
+
+
+def _selected_customer_tools(db: AsyncSession, customers: dict[str, Customer]) -> list[ChatTool]:
+    """Profile, plans and progress of the customers the coach selected. The only argument is
+    which of them, and only their short names are accepted."""
+    names = tuple(customers)
+    choice = create_model(
+        "CustomerChoice",
+        customer=(Literal[names], Field(description=f"Which customer: one of {', '.join(names)}")),  # type: ignore[valid-type]
+    )
+
+    async def profile(customer: str) -> str:
+        return lookups.profile_text(customers[customer])
+
+    async def workout_plan(customer: str) -> str:
+        return await lookups.coach_plan_text(db, customers[customer], "workout")
+
+    async def diet_plan(customer: str) -> str:
+        return await lookups.coach_plan_text(db, customers[customer], "diet")
+
+    async def progress(customer: str) -> str:
+        return await lookups.progress_text(db, customers[customer], params.chat.progress_days)
+
+    return [
+        _tool(
+            "get_customer_profile",
+            "A selected customer's goal, level, diet type, allergies, injuries, medical conditions "
+            "and daily calorie and macro targets.",
+            "Reading the profile",
+            profile,
+            choice,
+        ),
+        _tool(
+            "get_customer_workout_plan",
+            "A selected customer's current workout plan: every training day with its exercises, sets and reps.",
+            "Reading the workout plan",
+            workout_plan,
+            choice,
+        ),
+        _tool(
+            "get_customer_diet_plan",
+            "A selected customer's current diet plan: the targets and every day's meals with portions.",
+            "Reading the diet plan",
+            diet_plan,
+            choice,
+        ),
+        _tool(
+            "get_customer_progress",
+            "A selected customer's recent check-ins (workouts, meals, mood, energy, sleep) and weight change.",
+            "Reading recent progress",
+            progress,
+            choice,
+        ),
     ]
 
 
@@ -217,18 +283,8 @@ async def _coach_tools(scope: ChatScope, coach: Coach) -> list[ChatTool]:
             my_customers,
         ),
     ]
-    if scope.focus is None:
-        return tools
-    # Asked for with the coach's ID as well, so a customer who has left the roster is not found.
-    customer = await db.scalar(
-        select(Customer).where(Customer.id == scope.focus.id, Customer.coach_id == coach.id)
-    )
-    if customer is None:
-        return tools
-    return [
-        *tools,
-        *_customer_data_tools(db, customer, f"{scope.focus.name}'s", "get_customer", for_coach=True),
-    ]
+    customers = await _selected_customers(scope, coach)
+    return [*tools, *_selected_customer_tools(db, customers)] if customers else tools
 
 
 async def tools_for(scope: ChatScope, retriever: Retriever | None) -> list[ChatTool]:

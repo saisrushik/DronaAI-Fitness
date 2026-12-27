@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 interface Props {
   title: ReactNode;
@@ -25,7 +26,10 @@ export default function Modal({ title, onClose, children }: Props) {
     };
   }, []);
 
-  return (
+  // Drawn at the end of the page, not where it is used. Inside a page it picks up that page's
+  // layout rules: a parent that spaces its children pushed the backdrop down and left a gap
+  // at the top of the screen.
+  return createPortal(
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
@@ -55,6 +59,7 @@ export default function Modal({ title, onClose, children }: Props) {
         </div>
         <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

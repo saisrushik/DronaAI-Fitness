@@ -51,6 +51,8 @@ export function useChat() {
   const [answer, setAnswer] = useState<AnswerInProgress | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [focus, setFocus] = useState<Person | null>(null);
+  // Code of the language to answer in. null means English.
+  const [language, setLanguage] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -79,24 +81,28 @@ export function useChat() {
     };
   }, []);
 
-  /** Shows an empty conversation for the given chat and drops any answer still being produced. */
-  const reset = (id: string | null, nextFocus: Person | null) => {
+  /**
+   * Shows an empty conversation and drops any answer still being produced.
+   * Pass the chat to show, or null for a new chat.
+   */
+  const reset = (session: ChatSession | null) => {
     running.current?.abort();
     running.current = null;
-    activeRef.current = id;
-    setActiveId(id);
+    activeRef.current = session?.id ?? null;
+    setActiveId(session?.id ?? null);
     setMessages([]);
     setLoadingMessages(false);
     setAnswer(null);
-    setFocus(nextFocus);
+    setFocus(session?.focus ?? null);
+    setLanguage(session?.language ?? null);
     setError("");
   };
 
-  const startNew = () => reset(null, null);
+  const startNew = () => reset(null);
 
   const open = async (session: ChatSession) => {
     if (session.id === activeRef.current) return;
-    reset(session.id, session.focus);
+    reset(session);
     setLoadingMessages(true);
     const stillOpen = () => activeRef.current === session.id;
     try {
@@ -145,7 +151,8 @@ export function useChat() {
 
     const sent = localMessage("user", text);
     const countBefore = messages.length;
-    const focusId = focus?.id ?? null;
+    // What this message is sent with, to tell later whether the user changed it meanwhile.
+    const sentWith = { focusId: focus?.id ?? null, language };
     setMessages((current) => [...current, sent]);
     setAnswer({ status: "", text: "" });
     setError("");
@@ -179,9 +186,13 @@ export function useChat() {
           setMessages((current) => [...current, event.message]);
           setAnswer(null);
           list.moveToTop(event.session);
-          // Follow the server's focus, unless the user changed it while the answer was arriving.
+          // The server may have picked up an "@name" or "#language" typed by hand, so follow
+          // its focus and language, unless the user changed them while the answer was arriving.
           setFocus((current) =>
-            (current?.id ?? null) === focusId ? event.session.focus : current,
+            (current?.id ?? null) === sentWith.focusId ? event.session.focus : current,
+          );
+          setLanguage((current) =>
+            current === sentWith.language ? event.session.language : current,
           );
           break;
         case "error":
@@ -196,13 +207,13 @@ export function useChat() {
       if (!sessionId) {
         // A new chat is only saved once it has a first message.
         const session = await chatApi.createSession();
-        list.moveToTop({ ...session, focus });
+        list.moveToTop({ ...session, focus, language });
         if (!onScreen()) return false;
         sessionId = session.id;
         activeRef.current = session.id;
         setActiveId(session.id);
       }
-      const message = { content: text, focus_id: focusId };
+      const message = { content: text, focus_id: sentWith.focusId, language: sentWith.language };
       await streamAnswer(sessionId, message, controller.signal, onEvent);
     } catch (err) {
       failure = err;
@@ -238,6 +249,11 @@ export function useChat() {
     if (activeRef.current) list.update(activeRef.current, { focus: person });
   };
 
+  const changeLanguage = (code: string | null) => {
+    setLanguage(code);
+    if (activeRef.current) list.update(activeRef.current, { language: code });
+  };
+
   const remove = async (id: string) => {
     await list.remove(id);
     if (activeRef.current === id) startNew();
@@ -252,6 +268,7 @@ export function useChat() {
     answer,
     people,
     focus,
+    language,
     error,
     notice,
     open,
@@ -259,6 +276,7 @@ export function useChat() {
     send,
     stop,
     changeFocus,
+    changeLanguage,
     rename: list.rename,
     remove,
   };

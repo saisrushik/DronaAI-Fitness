@@ -38,6 +38,8 @@ T = TypeVar("T", bound=BaseModel)
 ProviderCall = Callable[[Provider, list[BaseMessage]], Awaitable[tuple[Any, Any]]]
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
+# What providers report when an answer stopped because it reached the output limit.
+_CUT_OFF = {"length", "max_tokens"}
 
 
 @dataclass
@@ -151,8 +153,14 @@ class LLMGateway:
         async def call(provider: Provider, sent: list[BaseMessage]) -> tuple[AIMessage, Any]:
             chat = provider.chat.bind_tools(list(tools)) if tools else provider.chat
             reply = await chat.ainvoke(sent)
-            if not getattr(reply, "tool_calls", None) and not text_of(reply).strip():
-                raise BadOutput("The model returned neither an answer nor a tool call")
+            if not getattr(reply, "tool_calls", None):
+                if not text_of(reply).strip():
+                    raise BadOutput("The model returned neither an answer nor a tool call")
+                # A model that reasons before it answers can spend the output limit on the
+                # reasoning. What is left of the answer then stops in the middle of a sentence.
+                finish = str((getattr(reply, "response_metadata", None) or {}).get("finish_reason", ""))
+                if finish.lower() in _CUT_OFF:
+                    raise BadOutput("The answer was cut off at the output limit", text_of(reply))
             return reply, reply
 
         return await self._first_answer(call, messages, budget_seconds, correct_bad_output=False)

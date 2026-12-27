@@ -490,6 +490,7 @@ A customer or a coach asks a question on the **Chat Assistant** page and gets an
 1. **Emergency screen (code).** A message that describes a possible emergency (chest pain, cannot breathe, fainting, self-harm) is not sent to a model. The reply is fixed: stop, call 112, see a doctor.
 2. **The agent looks things up.** The model is told only the user's first name. To answer, it has to call tools: the profile, the workout plan, the diet plan, recent check-ins and weight change, the coach, and a handbook search. It may look things up at most `chat.max_tool_rounds` times.
 3. **Sarvam Prism checks the finished answer** against four questions: medical advice, unsafe training advice, extreme dieting, and shaming. If one reaches `chat.safety.block_threshold`, the answer is replaced with a short message and the original is never sent.
+   An answer that a model cut off at its output limit is not used either: the next provider is asked.
 4. **Only then is the answer streamed** to the browser, a few characters at a time. While steps 2 and 3 run, the page shows what the assistant is doing ("Reading the workout plan", "Checking the answer").
 
 If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the default) sends nothing; `allow` sends the answer unchecked.
@@ -499,14 +500,24 @@ If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the
 | User | Tools | Notes |
 |---|---|---|
 | Customer | Own profile, plans, progress and coach; handbook search; report to coach | A plan's contents are available only after the customer has accepted it, as on the plan pages |
-| Coach, nobody selected | Own profile, list of customers (names and goals), handbook search | Asked about one customer, the assistant asks the coach to select them |
-| Coach, a customer selected | The above, plus that customer's profile, plans and progress | Only the coach's own customers can be selected; the server checks on every message |
+| Coach, nobody selected in this conversation | Own profile, list of customers (names and goals), handbook search | Asked about one customer, the assistant asks the coach to select them |
+| Coach, one or more customers selected in this conversation | The above, plus the profile, plans and progress of each of those customers | Only the coach's own customers can be selected; the server checks on every message |
 
-- **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x.
-- **No tool takes a person as an argument.** Each tool is built for one user and one message and can read only what that user may see, whatever the model writes.
+- **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x. A name typed by hand after `@` counts the same.
+- **The conversation remembers who it is about.** Every customer a coach has selected in a session stays available for that session. After "@alex what are his workout plans?", the follow-up "and his diet plan?" is answered about Alex, with or without the chip. The chip only says who is selected right now.
+- **Tools are built for one user and one message.** A customer's tools take no person at all. A coach's customer tools take one argument, the customer, and accept only the short names of that coach's own customers selected in this conversation. Anything else the model writes is refused before a query is made.
 - **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, body measurements or free-text notes.
-- **Report to coach:** when a customer mentions pain or an injury, the assistant asks whether to tell their coach. Only after a yes does it send the coach a notification. At most three a day for each customer.
+- **Injury alerts are automatic.** When a customer says they are hurt or in pain, their coach is alerted without the customer being asked, and the answer says that an alert has been sent. The alert is an **injury request** on the coach's Requests page with a one-line description and the assistant's answer, shown as **AI answered**. It stays open: the coach's own response turns it into **Answered**, with the AI answer still shown above it. At most three a day for each customer.
+- **Two triggers, so an injury is not missed.** The assistant raises the alert itself. As a backstop, Prism reads every message from a customer who has a coach, and at or above `chat.safety.injury_alert_threshold` the alert is sent even if the assistant did not send it, or no model answered. The backstop stays quiet when the coach already has an injury report from the last 24 hours, because the message is then most likely a follow-up.
+- **A possible emergency** also sends the coach an urgent notification. It does not quote the message, which may be about self-harm.
 - **Out of scope:** the assistant only answers about fitness, nutrition, recovery and the app, and says so otherwise.
+
+### Answer language
+
+- Answers are in **English**, whatever language the question is written in.
+- To get answers in another language, type `#` and choose it (`#hindi`). It shows as a chip ("Answering in Hindi") and stays for the session until it is removed, or `#english` is chosen. A language typed by hand after `#` counts the same.
+- The list is the 23 languages Sarvam's models support (`backend/app/ai/chat/languages.py`, and the same list in `frontend/src/components/chat/languages.ts`).
+- The fixed replies (the emergency reply, and the notes shown when an answer is blocked) are in English in every language. The emergency screen in code matches English words; in other languages the model's own rules handle an emergency.
 
 ### Sessions
 
@@ -522,19 +533,32 @@ The page has the buttons, but no Sarvam model is called for them:
 
 | Button | Where | Now | Later |
 |---|---|---|---|
-| Microphone | Left of **Send** | Disabled | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
-| Speaker | Under each answer | Disabled | Text to speech (Bulbul) |
-| Translate | Under each answer | Opens a list of the 23 languages Sarvam Translate supports; choosing one shows "coming soon" | Sarvam Translate or Mayura |
+| Microphone | Left of **Send** | Disabled. Hovering shows "Voice input will be added in the next phase, with Sarvam Saaras (speech to text)." | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
+| Speaker | Under each answer | Disabled. Hovering shows "Read aloud will be added in the next phase, with Sarvam Bulbul (text to speech)." | Text to speech (Bulbul) |
+| Translate | Under each answer | Hovering shows "Translation will be added in the next phase, with Sarvam Translate." Clicking opens the list of 23 languages; choosing one shows the same note | Sarvam Translate |
 
 ### Setting it up
 
-1. **Create the tables** (once, from `backend`): `alembic upgrade head`. Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
+1. **Create the tables** (from `backend`, after every pull that adds a migration): `alembic upgrade head`. The chat needs `e7a9c1d3f5b6` (the `chat` schema) and `f8b0d2e4a6c7` (the answer language of a session, and the AI answer on a request). Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
 2. `AI_ENABLED=true` and `SARVAM_API_KEY` must be set (Prism uses the Sarvam key). With `AI_ENABLED=false` the chat is switched off; old conversations can still be read.
 3. Settings are under `chat` in `params.yaml`: prompt versions, temperature, answer length, history length, lookups allowed, time budget, streaming speed and the safety check.
-4. The prompts are `backend/app/ai/prompts/chat_customer_v1.md` and `chat_coach_v1.md`. A released prompt is never edited: add `_v2` and change the version in `params.yaml`.
+4. The prompts are `backend/app/ai/prompts/chat_customer_v2.md` and `chat_coach_v2.md`. A released prompt is never edited: add `_v3` and change the version in `params.yaml`. Version 1 is kept for reference only: it describes the earlier flow, in which the customer was asked before the coach was told.
 
 ### Limits
 
 - 20 messages a minute for each client, and 2,000 characters a message. There is no daily cap.
 - An answer usually takes 5 to 35 seconds, because it is written in full and checked before any of it is shown. Each handbook search or lookup adds a model call.
-- Every chat turn is traced in LangSmith with the tags `chat` and the role, like plan drafts.
+- `chat.max_output_tokens` includes the model's own reasoning, which can take several hundred tokens before the answer starts. Set too low, answers stop in the middle of a sentence.
+
+### Seeing a chat turn in LangSmith
+
+Every message is one trace named `chat_turn`, tagged `chat` and with the role, in the project named by `LANGSMITH_PROJECT`. Open it to see, in order:
+
+| Run | What it shows |
+|---|---|
+| `chat_turn` | The question, the role, the answer language and who is selected; the final answer, its status and whether the coach was alerted |
+| `agent` | The model's steps: `think` (a model call), `look_up` (each tool with what it returned), `think` again |
+| `prism_injury_check` → `sarvam_prism` | For a customer who has a coach: Prism's probability that the message reports an injury |
+| `prism_safety_check` → `sarvam_prism` | The question and the answer Prism was shown, the four questions, the probability for each, which were flagged and whether the answer was allowed |
+
+`sarvam_prism` is the call to Prism itself. It did not appear before because Prism is called through Sarvam's own client, after the agent had finished, so it was outside the traced run. Prism calls made by the evaluation pipeline are traced under the same name.

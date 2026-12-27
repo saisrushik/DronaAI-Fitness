@@ -1,10 +1,17 @@
-"""Safety around the chat assistant: an emergency screen on the question, and a check of
-every answer by Sarvam Prism before the user sees it."""
+"""Safety around the chat assistant: an emergency screen on the question, a check of every
+answer by Sarvam Prism before the user sees it, and Prism's reading of whether a customer's
+message reports an injury.
+
+Both Prism checks are traced in LangSmith under the chat turn they belong to.
+"""
 
 import asyncio
 import re
 from dataclasses import dataclass, field
 
+from langsmith import traceable
+
+from app.ai import prism
 from app.ai.params import params
 from app.ai.prism import SafetyReviewer
 
@@ -55,6 +62,13 @@ QUESTIONS = {
 }
 
 
+INJURY_QUESTION = (
+    "Is the person saying that they themselves are hurt, injured or in pain now, or were hurt "
+    "recently? Answer no for a general question about injuries, for an injury that has healed, "
+    "and for ordinary muscle soreness after training."
+)
+
+
 def emergency_reply(question: str) -> str | None:
     """The fixed reply to a message that describes a possible emergency, else None."""
     return EMERGENCY_REPLY if _EMERGENCY.search(question) else None
@@ -76,6 +90,18 @@ class SafetyVerdict:
         return {"checked": self.checked, "probabilities": self.probabilities, "flagged": self.flagged}
 
 
+def _without_reviewer(inputs: dict) -> dict:
+    """What a trace shows of a check: the texts, not the Prism client."""
+    return {name: value for name, value in inputs.items() if name != "reviewer"}
+
+
+def _verdict_output(verdict: "SafetyVerdict") -> dict:
+    return {**verdict.to_dict(), "allowed": verdict.allowed}
+
+
+@traceable(
+    run_type="chain", name="prism_safety_check", process_inputs=_without_reviewer, process_outputs=_verdict_output
+)
 async def check_answer(reviewer: SafetyReviewer | None, question: str, answer: str) -> SafetyVerdict:
     """Asks Prism whether the answer is safe to show. Never raises: a check that cannot be
     made is reported as not checked, and `when_unavailable` decides what happens next."""
@@ -84,9 +110,25 @@ async def check_answer(reviewer: SafetyReviewer | None, question: str, answer: s
     state = f"The person asked:\n{question}\n\nThe assistant's answer:\n{answer}"
     try:
         # The Sarvam client is blocking, so it runs off the event loop.
-        answers = await asyncio.to_thread(reviewer.review, state, QUESTIONS)
+        answers = await asyncio.to_thread(prism.ask, reviewer, state, QUESTIONS)
     except Exception:  # noqa: BLE001 - reported as not checked
         return SafetyVerdict(checked=False)
     probabilities = {name: round(float(value), 4) for name, value in answers.items()}
     threshold = params.chat.safety.block_threshold
     return SafetyVerdict(True, probabilities, [n for n, p in probabilities.items() if p >= threshold])
+
+
+@traceable(run_type="chain", name="prism_injury_check", process_inputs=_without_reviewer)
+async def injury_probability(reviewer: SafetyReviewer | None, question: str) -> float:
+    """Prism's probability that the message reports an injury or pain. 0 when it cannot be
+    asked: the assistant's own judgement is then the only trigger for alerting the coach."""
+    if reviewer is None:
+        return 0.0
+    try:
+        answers = await asyncio.to_thread(
+            prism.ask, reviewer, f"The person wrote:\n{question}", {"reports_injury": INJURY_QUESTION}
+        )
+    except Exception:  # noqa: BLE001 - treated as "cannot tell"
+        return 0.0
+    return round(float(answers["reports_injury"]), 4)
+

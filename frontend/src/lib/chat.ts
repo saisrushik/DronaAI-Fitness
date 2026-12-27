@@ -15,6 +15,8 @@ export interface ChatSession {
   title: string;
   /** The person this chat is about, if any. */
   focus: Person | null;
+  /** Code of the language answers are written in, such as "hi-IN". null means English. */
+  language: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -125,6 +127,8 @@ async function readStream(response: Response, onEvent: (event: StreamEvent) => v
 interface NewMessage {
   content: string;
   focus_id: string | null;
+  /** Code of the language to answer in. null means English. */
+  language: string | null;
 }
 
 /**

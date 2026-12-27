@@ -120,12 +120,14 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_SETUP.md](AI_SETUP.md), section 12.
 
 - **An agent, not a prompt full of data:** the model is told only the user's first name. It calls tools to read the profile, the plans, recent progress, the coach, and the coach-approved handbooks, and each tool can read only what that user may see.
-- **Mentions:** a coach types `@` to choose one of their own customers and ask about them; a customer types `@` to ask about their coach. The choice stays for the session until it is removed.
+- **Mentions:** a coach types `@` to choose one of their own customers and ask about them; a customer types `@` to ask about their coach. The conversation remembers who it is about, so a follow-up such as "and his diet plan?" needs no second mention.
+- **Answer language:** answers are in English whatever language the question is in. Typing `#` and a language (`#hindi`) switches the session to one of the 23 languages Sarvam supports.
 - **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
 - **Streaming:** the checked answer is streamed to the page, which shows what the assistant is doing while it works. An answer can be stopped.
 - **Sessions:** conversations are kept in a separate `chat` database schema. Each user sees their own sessions, can switch between them, rename and delete them. A new question is sent with the earlier messages of the same session.
-- **Report to coach:** when a customer mentions pain or an injury, the assistant offers to notify their coach, and does so only after a yes.
-- **Not connected yet:** the microphone (speech to text), read-aloud (text to speech) and translate buttons are in place, but no Sarvam model is called for them.
+- **Injury alerts:** when a customer says they are hurt, their coach is alerted without being asked. The alert is an injury request on the coach's Requests page, shown as **AI answered** with the assistant's answer, and stays open for the coach's own response. Prism reads each message as a backstop, so the alert does not depend on the model alone.
+- **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
+- **Not connected yet:** the microphone (Sarvam Saaras), read-aloud (Sarvam Bulbul) and translate (Sarvam Translate) buttons are in place and say so when hovered, but no Sarvam model is called for them.
 
 ---
 

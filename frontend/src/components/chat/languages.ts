@@ -27,3 +27,7 @@ export const LANGUAGES = [
 
 export type Language = (typeof LANGUAGES)[number];
 export type LanguageCode = Language["code"];
+
+/** English name for a language code. A code that is not in the list is shown as it is. */
+export const languageName = (code: string) =>
+  LANGUAGES.find((language) => language.code === code)?.name ?? code;

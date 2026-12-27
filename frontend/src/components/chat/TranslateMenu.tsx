@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import Tooltip from "../Tooltip";
 import { CheckIcon, TranslateIcon } from "./icons";
 import { LANGUAGES, type Language } from "./languages";
 
@@ -80,21 +81,25 @@ export default function TranslateMenu({ selected, onSelect }: Props) {
 
   return (
     <div ref={wrapper} className="relative">
-      <button
-        ref={trigger}
-        type="button"
-        onClick={toggle}
-        title="Translate"
-        aria-label="Translate"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        className={`grid h-8 w-8 place-items-center rounded-lg transition hover:bg-slate-100 hover:text-slate-800 ${
-          open ? "bg-slate-100 text-slate-800" : "text-slate-500"
-        }`}
+      <Tooltip
+        text="Translation will be added in the next phase, with Sarvam Translate."
+        hidden={open}
       >
-        <TranslateIcon className="h-4 w-4" />
-      </button>
+        <button
+          ref={trigger}
+          type="button"
+          onClick={toggle}
+          aria-label="Translate"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          className={`grid h-8 w-8 place-items-center rounded-lg transition hover:bg-slate-100 hover:text-slate-800 ${
+            open ? "bg-slate-100 text-slate-800" : "text-slate-500"
+          }`}
+        >
+          <TranslateIcon className="h-4 w-4" />
+        </button>
+      </Tooltip>
 
       {open && (
         <div

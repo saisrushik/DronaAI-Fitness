@@ -6,6 +6,8 @@ plans in the evaluation pipeline.
 
 from typing import Protocol
 
+from langsmith import traceable
+
 from app.ai.config import AISettings
 
 
@@ -32,6 +34,18 @@ class PrismReviewer:
             },
         )
         return {name: float(response.answers[name].noul) for name in questions}
+
+
+def _traced_inputs(inputs: dict) -> dict:
+    """What a trace shows of a Prism call: the text and the questions, not the client."""
+    return {"state": inputs.get("state"), "questions": inputs.get("questions")}
+
+
+@traceable(run_type="llm", name="sarvam_prism", process_inputs=_traced_inputs)
+def ask(reviewer: SafetyReviewer, state: str, questions: dict[str, str]) -> dict[str, float]:
+    """Asks Prism the questions about `state`. Every call made through here is traced in
+    LangSmith as a model call, under whatever run is in progress."""
+    return reviewer.review(state, questions)
 
 
 def build_reviewer(settings: AISettings, model: str) -> PrismReviewer | None:

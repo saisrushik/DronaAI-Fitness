@@ -1,21 +1,12 @@
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-} from "react";
+import { useId, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { MAX_MESSAGE_LENGTH, type Person } from "../../lib/chat";
-import { CloseIcon, MicIcon, SendIcon, StopIcon } from "./icons";
-import MentionMenu from "./MentionMenu";
-import {
-  findMention,
-  insertMention,
-  matchPeople,
-  mentionOptionId,
-  type MentionQuery,
-} from "./mentions";
+import Tooltip from "../Tooltip";
+import { MicIcon, SendIcon, StopIcon } from "./icons";
+import InputChip from "./InputChip";
+import { languageName } from "./languages";
+import TagMenu from "./TagMenu";
+import { TAG_MENU_LABELS, tagOptionId } from "./tags";
+import { useTagMenu } from "./useTagMenu";
 
 // The text box grows with its text without inline styles: a hidden copy of the text sits in the
 // same grid cell and sets the height. Both must wrap the same way, so they share these classes.
@@ -27,9 +18,6 @@ const HIDDEN_COPY = `${TEXT_AREA} invisible border border-transparent px-3 py-2 
 // The height of the text box when it holds one line.
 const ONE_LINE = "h-[2.625rem] sm:h-[2.375rem]";
 
-// Keys that move the highlight in the mention menu.
-const MENU_STEPS: Record<string, number> = { ArrowDown: 1, ArrowUp: -1 };
-
 interface Props {
   value: string;
   onChange: (value: string) => void;
@@ -40,29 +28,15 @@ interface Props {
   /** Sending is not possible right now, for example while a chat is loading. */
   disabled: boolean;
   placeholder: string;
-  /** People who can be mentioned with "@". */
+  /** People who can be named with "@". */
   people: Person[];
+  /** The person the chat is about. */
   focus: Person | null;
   onFocusChange: (person: Person | null) => void;
+  /** Code of the language to answer in. null means English. */
+  language: string | null;
+  onLanguageChange: (code: string | null) => void;
   error: string;
-}
-
-function FocusChip({ person, onClear }: { person: Person; onClear: () => void }) {
-  return (
-    <div className="mb-2 flex">
-      <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-indigo-50 py-1 pl-3 pr-1 text-xs font-medium text-indigo-700">
-        <span className="truncate">Asking about {person.name}</span>
-        <button
-          type="button"
-          onClick={onClear}
-          aria-label={`Stop asking about ${person.name}`}
-          className="grid h-5 w-5 shrink-0 place-items-center rounded-full hover:bg-indigo-100"
-        >
-          <CloseIcon className="h-3 w-3" />
-        </button>
-      </span>
-    </div>
-  );
 }
 
 export default function ChatInput({
@@ -76,73 +50,30 @@ export default function ChatInput({
   people,
   focus,
   onFocusChange,
+  language,
+  onLanguageChange,
   error,
 }: Props) {
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const [mention, setMention] = useState<MentionQuery | null>(null);
-  const [highlighted, setHighlighted] = useState(0);
-  // Where to put the caret once the text with a new mention has been rendered.
-  const caretAfterRender = useRef<number | null>(null);
   const menuId = useId();
-
-  const matches = mention ? matchPeople(people, mention.query) : [];
-  const menuOpen = matches.length > 0;
-  const active = Math.min(highlighted, matches.length - 1);
+  const menu = useTagMenu(textarea, {
+    value,
+    onChange,
+    people,
+    onPickPerson: onFocusChange,
+    onPickLanguage: (picked) => onLanguageChange(picked.code),
+  });
   const canSend = !disabled && !answering && value.trim() !== "";
-
-  useLayoutEffect(() => {
-    if (caretAfterRender.current === null) return;
-    textarea.current?.setSelectionRange(caretAfterRender.current, caretAfterRender.current);
-    caretAfterRender.current = null;
-  }, [value]);
-
-  /** Opens, updates or closes the mention menu to match the text around the caret. */
-  const syncMention = (box: HTMLTextAreaElement) => {
-    const next =
-      box.selectionStart === box.selectionEnd ? findMention(box.value, box.selectionStart) : null;
-    if (next?.query !== mention?.query) setHighlighted(0);
-    setMention(next);
-  };
-
-  const pick = (person: Person) => {
-    const box = textarea.current;
-    if (!mention || !box) return;
-    const next = insertMention(value, mention, box.selectionStart, person);
-    onChange(next.text.slice(0, MAX_MESSAGE_LENGTH));
-    caretAfterRender.current = Math.min(next.caret, MAX_MESSAGE_LENGTH);
-    onFocusChange(person);
-    setMention(null);
-  };
 
   const send = () => {
     if (!canSend) return;
-    setMention(null);
+    menu.close();
     onSend();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // While the keyboard is still composing a word, Enter confirms that word and must not send.
-    if (event.nativeEvent.isComposing) return;
-
-    if (menuOpen) {
-      const step = MENU_STEPS[event.key];
-      if (step) {
-        event.preventDefault();
-        setHighlighted((active + step + matches.length) % matches.length);
-        return;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        event.preventDefault();
-        pick(matches[active]);
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMention(null);
-        return;
-      }
-    }
-
+    if (event.nativeEvent.isComposing || menu.handleKey(event)) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       send();
@@ -161,16 +92,36 @@ export default function ChatInput({
           {error}
         </p>
       )}
-      {focus && <FocusChip person={focus} onClear={() => onFocusChange(null)} />}
+
+      {(focus || language) && (
+        <div className="mb-2 flex flex-wrap gap-2">
+          {focus && (
+            <InputChip
+              label={`Asking about ${focus.name}`}
+              clearLabel={`Stop asking about ${focus.name}`}
+              onClear={() => onFocusChange(null)}
+            />
+          )}
+          {language && (
+            <InputChip
+              label={`Answering in ${languageName(language)}`}
+              clearLabel={`Stop answering in ${languageName(language)}`}
+              onClear={() => onLanguageChange(null)}
+            />
+          )}
+        </div>
+      )}
 
       <form className="relative flex items-end gap-2" onSubmit={onSubmit}>
-        {menuOpen && (
-          <MentionMenu
+        {menu.list && (
+          <TagMenu
             id={menuId}
-            people={matches}
-            activeIndex={active}
-            onPick={pick}
-            onHover={setHighlighted}
+            label={TAG_MENU_LABELS[menu.list.sign]}
+            sign={menu.list.sign}
+            options={menu.list.options}
+            activeIndex={menu.list.active}
+            onPick={menu.pick}
+            onHover={menu.highlight}
           />
         )}
 
@@ -184,14 +135,14 @@ export default function ChatInput({
             enterKeyHint="send"
             aria-label="Message"
             aria-autocomplete="list"
-            aria-controls={menuOpen ? menuId : undefined}
-            aria-activedescendant={menuOpen ? mentionOptionId(menuId, active) : undefined}
+            aria-controls={menu.list ? menuId : undefined}
+            aria-activedescendant={menu.list ? tagOptionId(menuId, menu.list.active) : undefined}
             onChange={(event) => {
               onChange(event.target.value);
-              syncMention(event.target);
+              menu.sync(event.target);
             }}
-            onSelect={(event) => syncMention(event.currentTarget)}
-            onBlur={() => setMention(null)}
+            onSelect={(event) => menu.sync(event.currentTarget)}
+            onBlur={menu.close}
             onKeyDown={onKeyDown}
             className={`input resize-none ${TEXT_AREA}`}
           />
@@ -202,15 +153,20 @@ export default function ChatInput({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled
-          title="Voice input is coming soon"
-          aria-label="Voice input is coming soon"
-          className={`grid w-10 shrink-0 cursor-not-allowed place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300 ${ONE_LINE}`}
+        {/* Not connected yet. `aria-disabled` keeps it reachable, so the tooltip can explain why. */}
+        <Tooltip
+          text="Voice input will be added in the next phase, with Sarvam Saaras (speech to text)."
+          align="end"
         >
-          <MicIcon />
-        </button>
+          <button
+            type="button"
+            aria-disabled="true"
+            aria-label="Voice input"
+            className={`grid w-10 shrink-0 cursor-not-allowed place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300 ${ONE_LINE}`}
+          >
+            <MicIcon />
+          </button>
+        </Tooltip>
 
         {answering ? (
           <button

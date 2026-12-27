@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import joinedload
 
 from app.ai.chat import service as chat_service
+from app.ai.chat.languages import ENGLISH, tagged_language
 from app.ai.chat.service import ChatAnswer, ChatUnavailable
 from app.ai.chat.tools import ChatScope
 from app.ai.params import params
@@ -154,11 +155,18 @@ async def send_message(
 ) -> StreamingResponse:
     _require_chat()
     session = await _own_session(db, user, session_id)
-    focus = await chat_store.person_in_focus(db, user, body.focus_id)
+    people = await chat_store.people_for(db, user)
+    focus = next((person for person in people if person.id == body.focus_id), None)
     if body.focus_id is not None and focus is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You cannot ask about that person.")
+    # An @name or #language typed by hand counts the same as one chosen from the menu.
+    typed = chat_store.mentioned_in(body.content, people)
+    if typed and focus not in typed:
+        focus = typed[-1]
+    language = tagged_language(body.content) or body.language
 
     session.focus_id = focus.id if focus else None
+    session.language = None if language in (None, ENGLISH) else language
     question = chat_store.add_message(db, session, "user", body.content)
     await db.commit()
 
@@ -194,7 +202,13 @@ async def _answer_stream(
         earlier = [message for message in history if message.id != question.id]
 
         statuses: asyncio.Queue[str] = asyncio.Queue()
-        scope = ChatScope(db=db, user=user, focus=focus)
+        scope = ChatScope(
+            db=db,
+            user=user,
+            focus=focus,
+            people=await chat_store.people_in_conversation(db, user, session),
+            language=session.language,
+        )
         writing = asyncio.create_task(
             chat_service.answer(scope, earlier, question.content, statuses.put_nowait, session.id)
         )
