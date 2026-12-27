@@ -5,7 +5,8 @@ name: AI evals
 # - On a push that touches the AI code, the prompts, the handbooks or the parameters: the
 #   simulated-outage suite. It uses scripted providers, so it needs no keys and costs nothing.
 # - Started by hand (Actions > AI evals > Run workflow): the full pipeline with real providers.
-#   It needs the API keys as repository secrets and takes 30 to 60 minutes on free tiers.
+#   It needs the API keys as repository secrets and takes 2 to 3 hours on free tiers
+#   (120 plans, 100 questions). Give `limit` a number for a shorter run.
 #   Run it before a release that changes a prompt, a model or the handbooks.
 
 on:
@@ -34,7 +35,7 @@ permissions:
 jobs:
   evals:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     defaults:
       run:
         working-directory: backend

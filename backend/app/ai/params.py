@@ -42,6 +42,9 @@ class ProviderParams(_Section):
 class LLMParams(_Section):
     provider_order: list[ProviderName] = Field(min_length=1)
     temperature: float = Field(ge=0, le=2)
+    top_p: float = Field(gt=0, le=1)
+    # Sent to the providers that accept one (Groq, Gemini, OpenRouter). None: not sent.
+    seed: int | None
     max_output_tokens: int = Field(ge=256, le=32768)
     call_timeout_seconds: float = Field(gt=0, le=300)
     request_budget_seconds: float = Field(gt=0, le=600)
@@ -118,6 +121,7 @@ class EvalTargets(_Section):
     chapter_hit_rate: float = Field(ge=0, le=1)
     faithfulness: float = Field(ge=0, le=1)
     plan_quality: float = Field(ge=1, le=5)
+    judge_discrimination: float = Field(ge=0, le=1)
     max_fallback_rate: float = Field(ge=0, le=1)
     p95_seconds: float = Field(gt=0, le=600)
 
@@ -127,6 +131,8 @@ class EvalParams(_Section):
     tracking_name: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
     judge_order: list[ProviderName] = Field(min_length=1)
     judge_temperature: float = Field(ge=0, le=2)
+    # How many plans are spoiled on purpose to check that the judge marks them down. 0: none.
+    judge_check_plans: int = Field(ge=0, le=20)
     safety_model: str = Field(min_length=1)
     safety_review_threshold: float = Field(gt=0, lt=1)
     row_delay_seconds: float = Field(ge=0, le=120)

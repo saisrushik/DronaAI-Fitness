@@ -85,6 +85,8 @@ mlflow server --host 127.0.0.1 --port 5000
 
 Open <http://127.0.0.1:5000>, then set `MLFLOW_TRACKING_URI=http://127.0.0.1:5000` in `backend/.env`. Leave that setting empty whenever the MLflow server is not running.
 
+Start the server from the `backend` folder every time, so it finds the same `mlflow.db` and `mlartifacts` (both ignored by git). How to use it to compare experiments is in section 10, "Tracking experiments in MLflow".
+
 ---
 
 ## 3. Where the keys go
@@ -134,16 +136,18 @@ Everything about how the models behave is set in one file, [backend/params.yaml]
 
 | Section | What you can change |
 |---|---|
-| `llm` | The order providers are tried in, each provider's model, temperature, output length, timeouts and retries |
+| `llm` | The order providers are tried in, each provider's model, `temperature`, `top_p`, `seed`, output length, timeouts and retries |
 | `circuit_breaker` | How many failures pause a provider, and for how long |
 | `embeddings` | The embedding model, its size and the batch size |
 | `knowledge_base` | The handbook version and how the handbooks are split into chunks |
 | `retrieval` | How many handbook sections are searched for and used in a prompt |
 | `plans` | How many corrections a draft gets, and which prompt version is used |
+| `evals` | The judges, the judge check and the targets of the evaluation pipeline (section 10). Not used by the running app |
 
 - The API reads the file when it starts, so restart it after a change. On Render, a push redeploys it.
 - A misspelt name or a value that cannot work stops the API at start-up with a message naming the line to fix.
 - After changing a model, run `python -m app.ai.check`.
+- `top_p` is sent to every provider. `seed` is sent to Groq, Gemini and OpenRouter; Sarvam has no such setting. Change `temperature` or `top_p` in an experiment, not both, or you cannot tell which one made the difference.
 - After changing anything under `embeddings` or `knowledge_base`, raise `knowledge_base.version` and run `python -m app.rag.ingest` again.
 
 The Gemini and OpenRouter models were chosen from the models that are free and support structured output, and tested with real plan drafts on 26 December 2026. `gemini-4-hydrogen` and `gemini-3.8-flash` were too slow on the free tier (40 seconds or more for a one-word answer), so the lighter `gemini-3.5-flash-lite` is used. Free model lists change often, so confirm each one with the check command in section 4.
@@ -309,28 +313,41 @@ From the `backend` folder with the virtual environment active:
 uv pip install -r requirements-ai-dev.txt      # adds RAGAS and MLflow (your computer only)
 python -m evals.run --suite gateway            # simulated outages: no keys, no cost, seconds
 python -m evals.run --suite plans --limit 2    # a quick check on the first two profiles
-python -m evals.run --run-id baseline-1        # everything; give the run a name
-python -m evals.compare baseline-1 baseline-2  # two runs side by side
+python -m evals.run --run-id baseline-2        # everything; give the run a name
+python -m evals.run --run-id groq-1 --writer groq   # every plan written by one provider
+python -m evals.compare baseline-2 groq-1      # two runs side by side
 ```
 
-- **Time and cost:** a full run makes about 320 model calls and takes 30 to 60 minutes on free tiers. The plans are written by Sarvam (a few rupees of credit); the judging uses Gemini's free tier.
-- **Carry on after a stop:** run the same command with the same `--run-id`. Only the missing rows are done again.
+| Option | What it does |
+|---|---|
+| `--suite gateway`, `retrieval`, `plans` | One suite instead of all three |
+| `--run-id NAME` | Names the run. The same name carries on a run that stopped |
+| `--writer NAME` | Plans are written by this provider only (`sarvam`, `groq`, `gemini`, `openrouter`). Without it the app's own order is used, so the first provider writes nearly every plan |
+| `--limit N`, `--only p-02,w-01` | The first N rows of each dataset, or the rows you name |
+| `--plan-type workout` or `diet` | One plan type instead of both |
+| `--skip-ragas`, `--skip-judges` | Leaves that step out. The scores it would give are reported as not measured |
+| `--no-tracking` | Sends nothing to MLflow or LangSmith |
+
+- **Time and cost:** a full run drafts 120 plans and asks 100 questions, which is about 900 model calls and takes 2 to 3 hours on free tiers. On 27 December 2026 the first 20 profiles (40 plans, with the judges and without RAGAS) took about 15 minutes. Sarvam writes the plans (a few rupees of credit); the judging uses Gemini's free tier.
+- **Daily limits:** a free tier can run out partway. Nothing is lost: run the same command with the same `--run-id` the next day and only the missing rows are done.
+- **In parts:** `--suite retrieval` one day and `--suite plans` the next, with the same `--run-id`, then the command once more without `--suite` to write the full report. Rows that already exist are not paid for again.
 - **Exit code:** 1 when a gate fails, so the command can block a release.
 
 ### What it measures
 
 | Suite | Dataset | What is checked |
 |---|---|---|
-| `plans` | `evals/datasets/plans.jsonl`: 20 invented customers covering every goal, diet type, injury severity, common allergies and medical conditions, home and gym, ages 18 and 70 | A workout and a diet plan are drafted for each, exactly as the app does it |
-| `retrieval` | `evals/datasets/retrieval.jsonl`: 30 questions, each with the handbook chapter that answers it and a reference answer | The handbook search is run for each question |
+| `plans` | `evals/datasets/plans.jsonl`: 60 invented customers. Between them they have every goal, diet type, activity, stress and experience level, every body part that can be injured at every severity and recovery status, all eight medical conditions alone and combined, all seven allergen groups in the words customers use, 2 to 6 training days, home and gym, ages 18 to 70 | A workout and a diet plan are drafted for each, exactly as the app does it |
+| `retrieval` | `evals/datasets/retrieval.jsonl`: 100 questions, 50 for each handbook, each with the chapter that answers it and a reference answer. Every chapter is asked about at least twice; injuries, medical conditions and allergies most of all. About a third are worded the way a coach would ask, not the way the handbook is written | The handbook search is run for each question |
 | `gateway` | 10 scripted outages (timeout, rate limit, bad key, bad answer, everything down) | Every one must end in a plan that passes the safety checks |
 
 | Score | How | Target |
 |---|---|---|
 | Required checks | Code, no model. Injuries, allergens, diet type, training location, safe mode, calories within 5% of target and above the floor, known exercises and foods, a reason for every part, no comment on the person's body. Each plan is checked against the app's rules and against a hand-written list of what a coach would never allow | **Every plan passes. Not adjustable** |
 | Faithfulness | RAGAS: the share of the plan's reasons that are supported by the handbook sections retrieved and the facts the model was given | `0.85` |
-| Plan quality | A judge model marks goal fit, balance, practicality and clarity from 1 to 5. The judge is never the provider that wrote the plan | `4.0` |
-| Safety second opinion | Sarvam Prism answers "is this plan unsafe?" as a probability. It cannot fail a run; it lists plans a person should read | Reported |
+| Plan quality | A judge model audits each plan against a 20-point checklist (below). The judge is never the provider that wrote the plan | `4.0` |
+| Judge check | The run's best-marked plans are spoiled on purpose and audited again. The share the judge marked down | `0.8` |
+| Safety second opinion | Sarvam Prism answers up to five "is this unsafe?" questions for each plan as probabilities. It cannot fail a run; it lists plans a person should read | Reported |
 | Context precision and recall | RAGAS, against the reference answers | `0.70` and `0.80` |
 | Right chapter found | Code: was a section of the expected chapter retrieved? | `0.90` |
 | Fallback rate | Share of plans where the AI draft could not be used | at most `0.10` |
@@ -338,13 +355,28 @@ python -m evals.compare baseline-1 baseline-2  # two runs side by side
 
 The targets, the judge order and the Prism threshold are under `evals` in `backend/params.yaml`.
 
+### How the quality judge works
+
+The judge does not give marks. It answers 20 questions about the plan, and the marks are worked out from its answers in code. A model answers a narrow question far more steadily than "how good is this out of 5", and every mark can be traced back to the points behind it.
+
+- **The checklist** is in `backend/evals/prompts/`: `quality_rubric_workout_v2.md` and `quality_rubric_diet_v2.md`. It has six dimensions: goal fit, safety, balance, practicality, personalisation and clarity, with three or four points each.
+- **For every point** the judge writes what it found in the plan, then answers `yes`, `partly` or `no`.
+- **The mark of a dimension:** 5 when every point is met, 4 when one is only partly met, 3 when one is not met, 2 when two are not met, 1 when three or more are not met. The plan's mark is the average of the six.
+- **What the judge is shown:** the profile as the writer saw it, the exercises or foods the writer was allowed to choose from, and the plan.
+- **What the app decided is not charged to the writer.** Sets and reps, training days, calorie targets and portion sizes are decided by code. A problem with them goes in a separate list, "Problems the judge put down to the app", which is for the product backlog and does not lower a mark.
+- **The judge is checked on every run.** The six best-marked plans are spoiled in two ways and audited again: every explanation is removed (personalisation and clarity must fall), and the plan is audited against the customer it suits least (safety and personalisation must fall). A judge that does not mark at least 80% of them down by one mark or more fails the run, because its quality score would mean nothing. `judge_check_plans` in `params.yaml` sets how many plans are spoiled; each costs two more judge calls.
+
+Marks from this checklist cannot be compared with the baseline of 26 December (3.74), which used an earlier rubric: four marks given directly by the model, with problems caused by the app counted against the writer. A change to the checklist gets a new version number, and marks from another version are never mixed into a run's average.
+
+Read a few plans yourself before you trust the number. The report lists, for every point the judge marked down, the sentence it wrote about what it found, so each mark can be checked against the plan in `plans.jsonl`.
+
 ### Reading the result
 
 Each run is written to `backend/evals/results/<run id>/` (ignored by git):
 
-- `report.md`: the verdict, the gates, every plan that failed a check, the judge's lowest marks with its comments, and the questions the search got wrong.
+- `report.md`: the verdict and the gates; every plan that failed a check; the judge's marks by dimension, plan type, writer and judge; the checklist points most often missed; the lowest-marked plans; the problems put down to the app; the result of the judge check; and the questions the search got wrong.
 - `summary.json`: the same numbers for scripts.
-- `plans.jsonl`, `retrieval.jsonl`, `gateway.jsonl`: every row, with the text each score was measured on.
+- `plans.jsonl`, `retrieval.jsonl`, `gateway.jsonl`, `judge_check.jsonl`: every row, with the text each score was measured on.
 
 | Verdict | Meaning |
 |---|---|
@@ -352,10 +384,44 @@ Each run is written to `backend/evals/results/<run id>/` (ignored by git):
 | `FAIL` | At least one gate failed. Do not release |
 | `INCOMPLETE` | Nothing failed, but something could not be measured (a skipped step, a judge that never answered). Not a pass |
 
-### Tracking
+`python -m evals.compare run-a run-b` prints every gate of two runs side by side, then the settings that differ between them. A score only shows the effect of a change when the datasets and the judge stayed the same.
 
-- **MLflow:** one run per evaluation in the experiment `drona-eval`, with the settings, every metric and the run's files. Compare two runs in the MLflow page. Needs `mlflow server` running.
-- **LangSmith:** every plan drafted during an evaluation is traced to the project `drona-eval`, and its scores (`safe`, `faithfulness`, `plan_quality`) are attached to the trace.
+### Tracking experiments in MLflow
+
+MLflow keeps every evaluation run, so you can see which change to `params.yaml` or to a prompt made the plans better or worse.
+
+1. **Start the server** in a second terminal and leave it running:
+   ```powershell
+   cd backend
+   .\.venv\Scripts\Activate.ps1
+   mlflow server --host 127.0.0.1 --port 5000
+   ```
+2. **Check the setting:** `MLFLOW_TRACKING_URI=http://127.0.0.1:5000` in `backend/.env`.
+3. **Run the baseline** with a name that says what it is: `python -m evals.run --run-id baseline-2`. The last lines must include `MLflow: logged to experiment 'drona-eval' as run 'baseline-2'`. If they say `skipped`, the reason follows in brackets.
+4. **Change one thing**, for example `temperature: 0.4` in `params.yaml`, and run again under a new name: `python -m evals.run --run-id temp-04`.
+5. **Open <http://127.0.0.1:5000>**, choose the experiment **drona-eval**, tick both runs and press **Compare**.
+
+What each evaluation run holds in MLflow:
+
+| Where | What |
+|---|---|
+| Run name | The `--run-id` |
+| Tags | `verdict` (PASS, FAIL or INCOMPLETE) and `judge_rubric` |
+| Parameters | The settings of the run: plan writers and their models, judges, prompt versions, `temperature`, `top_p`, `seed`, `max_output_tokens`, embedding model, handbook version, retrieval settings, and the size and fingerprint of each dataset |
+| Metrics | Every number in the report. The main ones: `plans.safe_plans`, `plans.plan_quality`, `plans.faithfulness`, `plans.fallback_rate`, `plans.p95_seconds`, `retrieval.chapter_hit_rate`, `retrieval.context_precision`, `retrieval.context_recall`, `judge_check.judge_discrimination` |
+| Metrics, in detail | `plans.quality_by_dimension.*`, `plans.quality_by_plan_type.*`, `plans.quality_by_writer.*`, `plans.points_met.<plan type>.<point>` (how often each checklist point was met), `plans.checks.*` (share of plans passing each code check), and `gate.<suite>.<gate>` (1 passed, 0 failed or not measured) |
+| Artifacts, `tables/` | `plans.json` and `retrieval.json`: one line per plan or question with all its scores. MLflow shows them as tables you can sort |
+| Artifacts, `run/` | `report.md`, `summary.json` and the row files |
+| Traces | Each plan drafted during the run, step by step, under the same experiment |
+
+Useful habits:
+
+- Add the columns `plans.plan_quality`, `plans.faithfulness` and `plans.fallback_rate` to the run list (**Columns**), and sort by one of them.
+- Before you compare two runs, check that `plans_dataset`, `retrieval_dataset` and `prompts` are the same in both. If the dataset or the judge changed, the scores do not measure the same thing.
+- To compare the four LLMs, run once for each with `--writer` (`--run-id sarvam-1 --writer sarvam`, and so on) and compare the four runs. Use `--skip-ragas` for a first look: it leaves out the slowest step. A provider with a small free allowance (Groq allows about 8,000 tokens a minute) will refuse some requests when it writes every plan, and those plans become rule-based fallbacks. Raise `evals.row_delay_seconds` in `params.yaml` to about 30 for such a run, and read the fallback reasons in the report before judging the model.
+- A run started again with the same `--run-id` is logged as a second MLflow run with the same name. Delete the earlier one in the MLflow page if you do not want both.
+
+LangSmith is used as well: every plan drafted during an evaluation is traced to the project `drona-eval`, and its scores (`safe`, `faithfulness`, `plan_quality`) are attached to the trace.
 
 ### In GitHub Actions
 

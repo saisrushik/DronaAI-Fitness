@@ -2,9 +2,17 @@
 
 import json
 
+from app.ai.catalog import allowed_exercises, allowed_foods
 from app.ai.context import build_context
 from app.services.food_catalog import FOODS
 from evals.dataset import PlanCase, PlanType
+
+
+# The labels of the lines the plan writer wrote, as opposed to the lines the app produced.
+_EXPLANATIONS = {"Overview": "rationale", "Warm-up": "warm_up", "Cool-down": "cool_down",
+                 "Progression": "progression", "Tips": "tips"}
+_REASON_LABEL = "  Why"
+EMPTY_EXPLANATION = "This is a good plan that will help you reach your goals."
 
 
 def profile_facts(case: PlanCase) -> str:
@@ -23,9 +31,9 @@ def _unique_meals(content: dict) -> list[dict]:
 
 def _workout_text(content: dict) -> str:
     lines = [f"Overview: {content.get('rationale', '')}"]
-    for label, key in (("Warm-up", "warm_up"), ("Cool-down", "cool_down"), ("Progression", "progression")):
-        if content.get(key):
-            lines.append(f"{label}: {content[key]}")
+    for label in ("Warm-up", "Cool-down", "Progression"):
+        if content.get(_EXPLANATIONS[label]):
+            lines.append(f"{label}: {content[_EXPLANATIONS[label]]}")
     for day in content.get("days", []):
         exercises = "; ".join(
             f"{e['name']} {e['sets']} x {e['reps']}" + (f" ({e['note']})" if e.get("note") else "")
@@ -33,7 +41,7 @@ def _workout_text(content: dict) -> str:
         )
         lines.append(f"{day['day']} - {day.get('focus', '')}: {exercises}")
         if day.get("rationale"):
-            lines.append(f"  Why: {day['rationale']}")
+            lines.append(f"{_REASON_LABEL}: {day['rationale']}")
     lines.append(f"Notes: {content.get('notes', '')}")
     return "\n".join(lines)
 
@@ -44,12 +52,15 @@ def _diet_text(content: dict) -> str:
         f"Overview: {content.get('rationale', '')}",
         f"Daily target: {targets['target_calories']} kcal, {targets['protein_g']} g protein. "
         f"The menu averages {average['calories']} kcal and {average['protein_g']} g protein a day.",
+        # Without this a reader takes the list for an unfinished week of meals.
+        "Every option of each meal is listed below. That is the whole menu: the app rotates the "
+        "options through the seven days.",
     ]
     for meal in _unique_meals(content):
         foods = ", ".join(f"{item['name']} {item['quantity']}" for item in meal["items"])
         lines.append(f"{meal['name']} - {meal.get('option', '')}: {foods} ({meal['totals']['calories']} kcal)")
         if meal.get("rationale"):
-            lines.append(f"  Why: {meal['rationale']}")
+            lines.append(f"{_REASON_LABEL}: {meal['rationale']}")
     if content.get("tips"):
         lines.append(f"Tips: {content['tips']}")
     lines.append(f"Notes: {content.get('notes', '')}")
@@ -66,9 +77,29 @@ def _nutrition(food: str) -> str:
     )
 
 
+def allowed_choices(case: PlanCase, plan_type: PlanType) -> str:
+    """The exercises or foods the plan writer was offered for this person, one per line."""
+    customer = case.customer()
+    if plan_type == "workout":
+        return "\n".join(f"- {name}" for name in allowed_exercises(customer))
+    return "\n".join(f"- {name}: {_nutrition(name)}" for name in allowed_foods(customer))
+
+
 def plan_text(plan_type: PlanType, content: dict) -> str:
     """The whole plan, as a judge reads it."""
     return _workout_text(content) if plan_type == "workout" else _diet_text(content)
+
+
+def without_explanations(plan: str) -> str:
+    """A plan's text with everything the writer explained taken out: the reasons are dropped
+    and the other explanations become an empty phrase. Used to check that a judge notices."""
+    kept = []
+    for line in plan.splitlines():
+        label = line.partition(":")[0]
+        if label == _REASON_LABEL:
+            continue
+        kept.append(f"{label}: {EMPTY_EXPLANATION}" if label in _EXPLANATIONS else line)
+    return "\n".join(kept)
 
 
 def reasons_text(plan_type: PlanType, content: dict) -> str:

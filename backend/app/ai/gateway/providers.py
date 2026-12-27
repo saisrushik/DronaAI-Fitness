@@ -27,11 +27,17 @@ def _common(settings: AISettings, llm: LLMParams, provider: str) -> dict:
     }
 
 
+def _seed(llm: LLMParams) -> dict:
+    return {} if llm.seed is None else {"seed": llm.seed}
+
+
 def _sarvam(settings: AISettings, llm: LLMParams) -> Any:
     from langchain_sarvam import ChatSarvam
 
+    # Sarvam has no seed setting.
     return ChatSarvam(
         **_common(settings, llm, "sarvam"),
+        top_p=llm.top_p,
         model_kwargs={"request_options": {"timeout_in_seconds": llm.call_timeout_seconds}},
     )
 
@@ -39,14 +45,22 @@ def _sarvam(settings: AISettings, llm: LLMParams) -> Any:
 def _groq(settings: AISettings, llm: LLMParams) -> Any:
     from langchain_groq import ChatGroq
 
-    return ChatGroq(**_common(settings, llm, "groq"), timeout=llm.call_timeout_seconds)
+    # This integration has no field for these two, so they go in with the request itself.
+    return ChatGroq(
+        **_common(settings, llm, "groq"),
+        timeout=llm.call_timeout_seconds,
+        model_kwargs={"top_p": llm.top_p, **_seed(llm)},
+    )
 
 
 def _gemini(settings: AISettings, llm: LLMParams) -> Any:
     from langchain_google_genai import ChatGoogleGenerativeAI
 
     return ChatGoogleGenerativeAI(
-        **_common(settings, llm, "gemini"), timeout=llm.call_timeout_seconds
+        **_common(settings, llm, "gemini"),
+        timeout=llm.call_timeout_seconds,
+        top_p=llm.top_p,
+        **_seed(llm),
     )
 
 
@@ -57,7 +71,13 @@ def _openrouter(settings: AISettings, llm: LLMParams) -> Any:
     timeout_ms = int(llm.call_timeout_seconds * 1000)
     reasoning = llm.providers["openrouter"].reasoning
     options = {} if reasoning is None else {"reasoning": {"enabled": reasoning}}
-    return ChatOpenRouter(**_common(settings, llm, "openrouter"), timeout=timeout_ms, **options)
+    return ChatOpenRouter(
+        **_common(settings, llm, "openrouter"),
+        timeout=timeout_ms,
+        top_p=llm.top_p,
+        **_seed(llm),
+        **options,
+    )
 
 
 _BUILDERS: dict[str, Callable[[AISettings, LLMParams], Any]] = {

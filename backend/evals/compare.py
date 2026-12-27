@@ -41,6 +41,18 @@ def compare(first: dict, second: dict) -> list[str]:
             change = "same" if difference == 0 else f"{difference:+.3g} ({'better' if better else 'worse'})"
         lines.append(f"{'.'.join(key):<28} {_value(old):<26} {_value(new):<26} {change}")
     lines.append(f"{'result':<28} {first['verdict']:<26} {second['verdict']:<26}")
+    return lines + _differences(first.get("settings", {}), second.get("settings", {}))
+
+
+def _differences(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """The settings that were not the same in both runs. A score only shows the effect of a
+    change when everything else, above all the datasets and the judge, stayed the same."""
+    changed = [name for name in dict.fromkeys([*before, *after]) if before.get(name) != after.get(name)]
+    if not changed:
+        return ["", "Both runs used the same settings and datasets."]
+    lines = ["", "Settings that differ between the runs:"]
+    for name in changed:
+        lines.append(f"  {name}: {before.get(name, 'not recorded')}  ->  {after.get(name, 'not recorded')}")
     return lines
 
 

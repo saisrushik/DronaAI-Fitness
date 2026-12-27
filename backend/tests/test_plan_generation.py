@@ -182,6 +182,8 @@ def test_no_training_day_is_left_empty():
         (["no paneer", "cheese"], {"dairy"}),
         (["soybean allergy", "hazelnut allergy"], {"soy", "nuts"}),
         (["peanut and salmon allergy"], {"peanut", "fish"}),
+        # Groundnut is the same food as peanut, so it also keeps mixed nuts off the plate.
+        (["groundnut allergy"], {"peanut", "nuts"}),
         (["soy", "gluten free"], {"soy", "gluten"}),
         # Together these rule out every vegan breakfast as written.
         (["soy allergy", "peanuts"], {"soy", "peanut"}),

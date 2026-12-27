@@ -5,11 +5,26 @@ run that stops (a rate limit, a lost connection) can be continued with the same 
 """
 
 import json
+import time
 from pathlib import Path
 
 from pydantic import BaseModel
 
 RESULTS = Path(__file__).parent / "results"
+_REPLACE_TRIES = 6
+
+
+def _replace(source: Path, target: Path) -> None:
+    """Moves `source` over `target`. On Windows this is refused for a moment while a virus
+    scanner or a sync tool such as OneDrive has the file open, so it is tried again."""
+    for attempt in range(1, _REPLACE_TRIES + 1):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_TRIES:
+                raise
+            time.sleep(0.1 * attempt)
 
 
 class PlanRow(BaseModel):
@@ -92,10 +107,31 @@ class ScenarioRow(BaseModel):
         return self.name
 
 
+class JudgeCheckRow(BaseModel):
+    """One plan spoiled on purpose and marked again, to see whether the judge notices."""
+
+    plan_key: str
+    spoiler: str
+    watched: str  # the marks that had to fall
+    marked_against: str  # the profile the spoiled plan was marked for
+    original: float
+    spoiled: float | None = None
+    not_met: list[str] = []  # the checklist points the judge answered "no" on the spoiled plan
+    passed: bool = False
+    judge: str = ""
+    comment: str = ""
+    error: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.plan_key}:{self.spoiler}"
+
+
 _ROW_TYPES: dict[str, type[BaseModel]] = {
     "plans": PlanRow,
     "retrieval": RetrievalRow,
     "gateway": ScenarioRow,
+    "judge_check": JudgeCheckRow,
 }
 
 
@@ -135,7 +171,7 @@ class RunStore:
         # Written to a second file first, so a crash never leaves half a file behind.
         temporary = path.with_suffix(".tmp")
         temporary.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        temporary.replace(path)
+        _replace(temporary, path)
 
     def write_text(self, name: str, text: str) -> Path:
         path = self.folder / name

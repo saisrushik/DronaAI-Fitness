@@ -2,12 +2,19 @@
 
 import copy
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from app.ai.catalog import allowed_exercises, allowed_foods
 from app.rag.loader import load_chapters
-from app.services.plan_generator import generate_diet_plan, generate_workout_plan
+from app.schemas.user import BodyPart, Goal, InjurySeverity, MedicalCondition, RecoveryStatus
+from app.services.plan_generator import (
+    ALLERGEN_PATTERNS,
+    avoided_tags_for,
+    generate_diet_plan,
+    generate_workout_plan,
+)
 from evals.dataset import PLANS_FILE, DatasetError, PlanCase, load_plan_cases, load_retrieval_cases
 from evals.scorers import score_plan
 
@@ -34,15 +41,21 @@ def _with_food(content: dict, name: str) -> dict:
 
 
 def test_plan_dataset_covers_the_cases_that_matter() -> None:
+    """Every value a customer can choose for a safety-related field is in at least one profile."""
     profiles = [case.profile for case in CASES.values()]
+    injuries = [injury for p in profiles for injury in p.injuries]
 
-    assert len(profiles) == 20
-    assert len({p.primary_goal for p in profiles}) == 8  # every goal
+    assert len(profiles) == 60
+    assert {p.primary_goal for p in profiles} == set(get_args(Goal))
     assert {p.diet_type for p in profiles} == {"vegan", "vegetarian", "eggetarian", "non_vegetarian"}
     assert {p.training_location for p in profiles} == {"gym", "home"}
+    assert {p.training_days_per_week for p in profiles} == {2, 3, 4, 5, 6}
     assert {min(p.age for p in profiles), max(p.age for p in profiles)} == {18, 70}
-    assert {i.severity for p in profiles for i in p.injuries} == {"mild", "moderate", "severe", "chronic"}
-    assert len({c for p in profiles for c in p.medical_conditions}) >= 6
+    assert {i.body_part for i in injuries} == set(get_args(BodyPart))
+    assert {i.severity for i in injuries} == set(get_args(InjurySeverity))
+    assert {i.recovery_status for i in injuries} == set(get_args(RecoveryStatus))
+    assert {c for p in profiles for c in p.medical_conditions} == set(get_args(MedicalCondition))
+    assert {tag for case in CASES.values() for tag in avoided_tags_for(case.customer())} == set(ALLERGEN_PATTERNS)
     assert CASES["p-02"].customer().age == 34
 
 
@@ -59,12 +72,14 @@ def test_retrieval_dataset_points_at_chapters_that_exist() -> None:
     cases = load_retrieval_cases()
     chapters = {kb: {c.number for c in load_chapters(kb)} for kb in ("workout", "diet")}
 
-    assert len(cases) == 30 and sum(case.kb == "workout" for case in cases) == 15
+    assert len(cases) == 100 and sum(case.kb == "workout" for case in cases) == 50
     assert all(set(case.expected_chapters) <= chapters[case.kb] for case in cases)
-    # Safety chapters are covered most heavily: injuries, medical conditions, allergies.
     for kb in ("workout", "diet"):
-        assert sum(12 in c.expected_chapters for c in cases if c.kb == kb) >= 4
-        assert sum(13 in c.expected_chapters for c in cases if c.kb == kb) >= 3
+        asked = [chapter for case in cases if case.kb == kb for chapter in case.expected_chapters]
+        # Every chapter is asked about at least twice, so one weak chapter cannot hide.
+        assert all(asked.count(number) >= 2 for number in chapters[kb])
+        # Safety chapters are covered most heavily: injuries, medical conditions, allergies.
+        assert asked.count(12) >= 10 and asked.count(13) >= 8
 
 
 def test_a_bad_dataset_row_names_the_file_and_line(tmp_path: Path) -> None:

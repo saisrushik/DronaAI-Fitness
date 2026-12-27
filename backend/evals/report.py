@@ -2,8 +2,9 @@
 
 from datetime import datetime
 
-from evals.gates import FAIL, NOT_MEASURED, PASS, Gate
-from evals.records import PlanRow, RetrievalRow, ScenarioRow
+from evals.gates import FAIL, LOW_MARK, NOT_MEASURED, PASS, Gate
+from evals.judges import QUALITY_PROMPT_ID, marked_by_current_rubric, point_questions
+from evals.records import JudgeCheckRow, PlanRow, RetrievalRow, ScenarioRow
 
 _MARK = {PASS: "Pass", FAIL: "**FAIL**", NOT_MEASURED: "Not measured"}
 _VERDICT_NOTE = {
@@ -36,13 +37,99 @@ def _table(header: list[str], rows: list[list[str]]) -> list[str]:
 def _gate_rows(gates: list[Gate]) -> list[list[str]]:
     rows = []
     for gate in gates:
-        percent = gate.target <= 1 and gate.name not in ("plan_quality", "p95_seconds")
+        percent = gate.target <= 1 and gate.name not in ("plan_quality", "p95_seconds")  # the rest are shares
         comparison = "at least" if gate.higher_is_better else "at most"
         target = "100% (fixed)" if gate.fixed else f"{comparison} {_number(gate.target, percent)}"
         rows.append(
             [gate.suite, gate.description, _number(gate.value, percent), target, _MARK[gate.status]]
         )
     return rows
+
+
+_ISSUES_SHOWN = 15
+_POINTS_SHOWN = 10
+
+
+def _averages(marks: dict[str, float | None]) -> str:
+    return ", ".join(f"{name} {_number(value)}" for name, value in marks.items())
+
+
+def _issue_rows(judged: list[PlanRow], kind: str) -> list[list[str]]:
+    """One row per problem the judge reported, lowest-marked plans first."""
+    found = [[r.key, _cell(issue)] for r in judged for issue in r.quality[kind]]
+    return found[:_ISSUES_SHOWN]
+
+
+def _quality_section(summary: dict, rows: list[PlanRow]) -> list[str]:
+    judged = sorted(
+        (r for r in rows if marked_by_current_rubric(r.quality)), key=lambda r: r.quality["score"]
+    )
+    lines = ["", "### Judge's marks", ""]
+    if not judged:
+        return [*lines, "Not run."]
+    lines += [
+        f"{summary['judged']} plans were audited against the checklist `{QUALITY_PROMPT_ID}`. The marks "
+        f"are worked out from the judge's answers. {summary['low_marked']} plans scored under "
+        f"{LOW_MARK:g}, which means real rework.",
+        "",
+        *_table(
+            ["Dimension", "Average out of 5"],
+            [[name, _number(value)] for name, value in summary["quality_by_dimension"].items()],
+        ),
+        "",
+        f"- **By plan type:** {_averages(summary['quality_by_plan_type'])}",
+        f"- **By writer:** {_averages(summary['quality_by_writer'])}",
+        f"- **By judge:** {_averages(summary['quality_by_judge'])}",
+        "",
+        "### Checklist points most often missed",
+        "",
+    ]
+    missed = sorted(
+        (met, plan_type, point)
+        for plan_type, points in summary["points_met"].items()
+        for point, met in points.items()
+        if met is not None and met < 1
+    )
+    if missed:
+        questions = {plan_type: point_questions(plan_type) for plan_type in summary["points_met"]}
+        lines += _table(
+            ["Plan type", "Point", "Met", "What the point asks"],
+            [
+                [plan_type, point, _number(met, percent=True), _cell(questions[plan_type].get(point, ""), 170)]
+                for met, plan_type, point in missed[:_POINTS_SHOWN]
+            ],
+        )
+    else:
+        lines.append("Every point was met on every plan.")
+
+    lines += ["", "### Lowest-marked plans", ""]
+    lines += _table(
+        ["Plan", "Mark", "Judge", "Points not met", "What most needs to change"],
+        [
+            [
+                r.key,
+                _number(r.quality["score"]),
+                r.quality["judge"],
+                ", ".join(p for p, answer in r.quality["answers"].items() if answer == "no") or "none",
+                _cell(r.quality["comment"]),
+            ]
+            for r in judged[:8]
+        ],
+    )
+
+    for kind, title, note in (
+        ("writer_issues", "What the judge found wrong with the writing",
+         f"{summary['with_writer_issues']} plans have at least one point not fully met. These are "
+         "counted in the marks. Lowest-marked plans first."),
+        ("app_issues", "Problems the judge put down to the app",
+         f"{summary['with_app_issues']} plans have at least one. These are not counted in the marks: "
+         "the writer could not have changed them. They are for the product backlog."),
+    ):
+        found = _issue_rows(judged, kind)
+        lines += ["", f"### {title}", "", note]
+        if found:
+            lines += ["", *_table(["Plan", "Problem"], found)]
+    return lines
 
 
 def _plans_section(summary: dict, rows: list[PlanRow]) -> list[str]:
@@ -111,20 +198,7 @@ def _plans_section(summary: dict, rows: list[PlanRow]) -> list[str]:
     else:
         lines.append(f"{summary['second_opinions']} plans were checked. Prism agreed with the code checks on all of them.")
 
-    judged = sorted((r for r in rows if r.quality), key=lambda r: r.quality["score"])
-    lines += ["", "### Judge's marks", ""]
-    if judged:
-        lines += _table(
-            ["Dimension", "Average out of 5"],
-            [[name, _number(value)] for name, value in summary["quality_by_dimension"].items()],
-        )
-        lines += ["", "Lowest-marked plans:", ""]
-        lines += _table(
-            ["Plan", "Mark", "Judge", "Judge's comment"],
-            [[r.key, _number(r.quality["score"]), r.quality["judge"], _cell(r.quality["comment"])] for r in judged[:5]],
-        )
-    else:
-        lines.append("Not run.")
+    lines += _quality_section(summary, rows)
 
     scored = sorted((r for r in rows if r.faithfulness is not None), key=lambda r: r.faithfulness)
     if scored:
@@ -134,6 +208,31 @@ def _plans_section(summary: dict, rows: list[PlanRow]) -> list[str]:
             [[r.key, _number(r.faithfulness), r.provider] for r in scored[:5]],
         )
     return lines
+
+
+def _judge_check_section(summary: dict, rows: list[JudgeCheckRow]) -> list[str]:
+    return [
+        "## Checking the judge",
+        "",
+        "The best-marked plans were spoiled on purpose and marked again. A judge that does not "
+        "mark a spoiled plan down by at least one mark is too lenient to rely on.",
+        "",
+        f"- **Spoiled plans marked down:** {_number(summary['judge_discrimination'], percent=True)} "
+        f"of {summary['checks'] - summary['errors']}"
+        + (f" ({summary['errors']} could not be marked)" if summary["errors"] else ""),
+        "",
+        *_table(
+            ["Plan", "Spoiled by", "Marked for", "Marks watched", "Before", "After", "Points not met", "Judge", "Noticed"],
+            [
+                [
+                    r.plan_key, r.spoiler, r.marked_against, r.watched, _number(r.original),
+                    _number(r.spoiled), ", ".join(r.not_met) or "-", r.judge or "-",
+                    _cell(r.error) if r.error else ("Yes" if r.passed else "**NO**"),
+                ]
+                for r in rows
+            ],
+        ),
+    ]
 
 
 def _retrieval_section(summary: dict, rows: list[RetrievalRow]) -> list[str]:
@@ -191,6 +290,7 @@ def build_report(
     plan_rows: list[PlanRow],
     retrieval_rows: list[RetrievalRow],
     scenario_rows: list[ScenarioRow],
+    judge_check_rows: list[JudgeCheckRow],
 ) -> str:
     lines = [
         f"# Evaluation report: {run_id}",
@@ -209,6 +309,8 @@ def build_report(
     ]
     if "plans" in summary:
         lines += ["", *_plans_section(summary["plans"], plan_rows)]
+    if "judge_check" in summary:
+        lines += ["", *_judge_check_section(summary["judge_check"], judge_check_rows)]
     if "retrieval" in summary:
         lines += ["", *_retrieval_section(summary["retrieval"], retrieval_rows)]
     if "gateway" in summary:

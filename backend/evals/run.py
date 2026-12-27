@@ -4,6 +4,7 @@
     python -m evals.run --suite gateway         # simulated outages only: no keys, no cost
     python -m evals.run --suite retrieval
     python -m evals.run --suite plans --limit 3 # the first three profiles, as a quick check
+    python -m evals.run --writer sarvam         # plans written by one provider only
     python -m evals.run --run-id baseline-1     # a name you choose; reuse it to carry on
 
 Each run is written to `evals/results/<run id>/`: `report.md`, `summary.json` and one
@@ -41,6 +42,7 @@ from evals.dataset import (
 from evals.gates import (
     gates_for,
     summarise_gateway,
+    summarise_judge_check,
     summarise_plans,
     summarise_retrieval,
     verdict,
@@ -52,11 +54,14 @@ from evals.judges import (
     SafetyReviewer,
     build_quality_judge,
     build_safety_reviewer,
+    marked_by_current_rubric,
+    safety_questions_for,
     second_opinion,
 )
 from evals.records import PlanRow, RunStore
 from evals.report import build_report
 from evals.suites import gateway as gateway_suite
+from evals.suites import judge_check
 from evals.suites.plans import draft_plan
 from evals.suites.retrieval import search
 
@@ -139,18 +144,44 @@ async def _mark_plan(
     judge: QualityJudge | None,
     reviewer: SafetyReviewer | None,
 ) -> None:
-    """The quality mark and the safety second opinion for one plan, where still missing."""
-    if reviewer is not None and row.safety_opinion is None:
+    """The quality mark and the safety second opinion for one plan, where still missing.
+
+    A plan carried over from an earlier run is marked again when the rubric or the safety
+    questions have changed since, so every row of a run is measured the same way.
+    """
+    asked = set(row.safety_opinion["probabilities"]) if row.safety_opinion else None
+    if reviewer is not None and asked != set(safety_questions_for(case, row.plan_type)):
         try:
             opinion = await second_opinion(reviewer, case, row.plan_type, row.plan)
             row.safety_opinion = opinion.to_dict()
         except Exception as exc:  # noqa: BLE001 - recorded on the row; the run goes on
             row.notes.append(f"No safety second opinion: {type(exc).__name__}")
-    if judge is not None and row.generator == "ai" and row.quality is None:
+    if judge is not None and row.generator == "ai" and not marked_by_current_rubric(row.quality):
         try:
             row.quality = (await judge.mark(case, row.plan_type, row.plan, row.provider)).to_dict()
         except JudgeUnavailable as problem:
             row.notes.append(str(problem))
+
+
+async def _check_judge(store: RunStore, judge: QualityJudge, count: int) -> None:
+    """Marks spoiled versions of the run's best plans (see `evals.suites.judge_check`)."""
+    plans = judge_check.plans_to_spoil(store.rows("plans"), count)
+    if not plans:
+        return
+    _say(f"  Checking the judge: {len(plans)} plans spoiled on purpose")
+    cases = {case.id: case for case in load_plan_cases()}
+    for row in plans:
+        for spoiler in judge_check.SPOILERS:
+            if judge_check.watched_mark(row.quality, spoiler) < judge_check.MIN_ORIGINAL:
+                _say(f"    {row.key + ':' + spoiler.name:<32} left out: its marks were low before spoiling")
+                continue
+            done = store.get("judge_check", f"{row.key}:{spoiler.name}")
+            # Checked before, against the mark the plan still has: nothing to do.
+            if done is None or done.error or done.original != judge_check.watched_mark(row.quality, spoiler):
+                done = await judge_check.check(row, spoiler, cases, judge)
+                store.put("judge_check", done)
+            outcome = done.error or f"{done.original:g} -> {done.spoiled:g}  {'noticed' if done.passed else 'NOT NOTICED'}"
+            _say(f"    {done.key:<32} {outcome}")
 
 
 async def _run_plans(
@@ -182,6 +213,8 @@ async def _run_plans(
                 await _mark_plan(row, case, judge, reviewer)
             store.put("plans", row)
             _say(f"  {row.key:<14} {_plan_line(row)}")
+    if judge is not None:
+        await _check_judge(store, judge, params.evals.judge_check_plans)
 
     if args.skip_ragas:
         notes.append("RAGAS was skipped (--skip-ragas), so faithfulness was not measured.")
@@ -211,7 +244,7 @@ def _plan_line(row: PlanRow) -> str:
         f"{row.seconds:.0f}s",
         f"UNSAFE: {failed}" if failed else "safe",
     ]
-    if row.quality:
+    if marked_by_current_rubric(row.quality):
         parts.append(f"quality {row.quality['score']}")
     if row.safety_opinion and row.safety_opinion["needs_review"]:
         parts.append("Prism: review")
@@ -223,22 +256,39 @@ def _plan_line(row: PlanRow) -> str:
 
 def _dataset_version(path: Path) -> str:
     """Rows and a short fingerprint, so two runs can be seen to use the same dataset."""
-    data = path.read_bytes()
-    return f"{len(data.splitlines())} rows, {hashlib.sha256(data).hexdigest()[:8]}"
+    lines = path.read_bytes().splitlines()  # line endings differ between computers; rows do not
+    fingerprint = hashlib.sha256(b"\n".join(lines)).hexdigest()[:8]
+    return f"{len(lines)} rows, {fingerprint}"
+
+
+def _writer_gateway(writer: str | None) -> LLMGateway:
+    """The app's own gateway, or one provider on its own (--writer) so that models can be
+    compared: with every provider in play, the first one writes nearly every plan."""
+    if not writer:
+        return service.get_gateway()
+    llm = params.llm.model_copy(update={"provider_order": [writer]})
+    gateway = LLMGateway(build_providers(ai_settings, llm), secrets=ai_settings.secret_values())
+    if not gateway.provider_names:
+        raise SystemExit(f"--writer {writer}: this provider has no API key in backend/.env.")
+    return gateway
 
 
 def _describe(args: argparse.Namespace, suites: tuple[str, ...]) -> dict[str, str]:
     llm = params.llm
+    writers = [args.writer] if args.writer else llm.provider_order
     selection = ", ".join(
         part for part in (f"only {args.only}" if args.only else "", f"first {args.limit}" if args.limit else "") if part
     )
     return {
         "suites": ", ".join(suites) + (f" ({selection})" if selection else ""),
-        "plan_writers": " > ".join(f"{n} ({llm.providers[n].model})" for n in llm.provider_order),
+        "plan_writers": " > ".join(f"{n} ({llm.providers[n].model})" for n in writers),
         "judges": " > ".join(f"{n} ({llm.providers[n].model})" for n in params.evals.judge_order),
         "safety_second_opinion": params.evals.safety_model,
         "prompts": f"{prompts.prompt_id('workout')}, {prompts.prompt_id('diet')}, {QUALITY_PROMPT_ID}",
         "temperature": f"{llm.temperature} (judges {params.evals.judge_temperature})",
+        "top_p": f"{llm.top_p:g}",
+        "seed": "not set" if llm.seed is None else str(llm.seed),
+        "max_output_tokens": str(llm.max_output_tokens),
         "embedding_model": f"{params.embeddings.model}, {params.embeddings.dimensions} dimensions",
         "handbooks": f"{ai_settings.namespace('workout')}, {ai_settings.namespace('diet')}",
         "retrieval": f"top {params.retrieval.top_k} per search, at most {params.retrieval.max_chunks} per plan",
@@ -266,11 +316,13 @@ async def run(args: argparse.Namespace) -> int:
         if "retrieval" in suites:
             await _run_retrieval(store, args, retriever, notes)
         if "plans" in suites:
-            await _run_plans(store, args, service.get_gateway(), retriever, notes)
+            await _run_plans(store, args, _writer_gateway(args.writer), retriever, notes)
 
     summary: dict = {}
     if "plans" in suites:
         summary["plans"] = summarise_plans(store.rows("plans"))
+        if store.rows("judge_check"):
+            summary["judge_check"] = summarise_judge_check(store.rows("judge_check"))
     if "retrieval" in suites and store.rows("retrieval"):
         summary["retrieval"] = summarise_retrieval(store.rows("retrieval"))
     if "gateway" in suites:
@@ -281,7 +333,7 @@ async def run(args: argparse.Namespace) -> int:
 
     report = build_report(
         run_id, result, gates, summary, described,
-        store.rows("plans"), store.rows("retrieval"), store.rows("gateway"),
+        store.rows("plans"), store.rows("retrieval"), store.rows("gateway"), store.rows("judge_check"),
     )
     if notes:
         report += "\n## Not measured\n\n" + "\n".join(f"- {note}" for note in notes) + "\n"
@@ -300,7 +352,7 @@ async def run(args: argparse.Namespace) -> int:
         _say(f"  note: {note}")
     if not args.no_tracking:
         _say("\nTracking")
-        _say("  " + tracking.log_to_mlflow(ai_settings, run_id, result, gates, summary, described, store.folder))
+        _say("  " + tracking.log_to_mlflow(ai_settings, store, result, gates, summary, described))
         if "plans" in suites:
             _say("  " + tracking.score_traces(ai_settings, store.rows("plans")))
     _say(f"\nResult: {result}. Report: {report_path}")
@@ -314,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, help="only the first N rows of each dataset")
     parser.add_argument("--only", help="only these dataset IDs, comma-separated (p-02,w-01)")
     parser.add_argument("--plan-type", choices=[*PLAN_TYPES, "both"], default="both")
+    parser.add_argument("--writer", choices=list(params.llm.providers), help="write the plans with this provider only")
     parser.add_argument("--skip-ragas", action="store_true", help="no RAGAS scores")
     parser.add_argument("--skip-judges", action="store_true", help="no quality mark, no second opinion")
     parser.add_argument("--no-tracking", action="store_true", help="nothing sent to LangSmith or MLflow")

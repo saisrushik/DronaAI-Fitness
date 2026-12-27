@@ -405,7 +405,8 @@ ALLERGEN_PATTERNS = {
     "dairy": r"dairy|lactose|\bmilk\b|casein|whey|cheese|paneer|yogh?urt|curd|ghee|cream"
     r"|(?<!nut )butter",
     "peanut": r"peanut|groundnut",
-    "nuts": r"\bnuts?\b|peanut|almond|cashew|walnut|pistachio|hazelnut|pecan|macadamia",
+    # Peanut and groundnut are the same food; either one also removes mixed nuts.
+    "nuts": r"\bnuts?\b|peanut|groundnut|almond|cashew|walnut|pistachio|hazelnut|pecan|macadamia",
     "gluten": r"gluten|celiac|coeliac|wheat",
     "egg": r"\beggs?\b|eggless",
     "soy": r"\bsoy|tofu|tempeh|edamame",

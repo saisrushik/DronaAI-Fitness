@@ -4,6 +4,8 @@
 llm:
   provider_order: [sarvam, groq, gemini, openrouter]
   temperature: 0.2
+  top_p: 0.9
+  seed: 7
   max_output_tokens: 4096
   call_timeout_seconds: 40
   request_budget_seconds: 90
@@ -55,6 +57,7 @@ evals:
   tracking_name: drona-eval-test
   judge_order: [groq, gemini, openrouter, sarvam]
   judge_temperature: 0
+  judge_check_plans: 0
   safety_model: prism-test
   safety_review_threshold: 0.5
   row_delay_seconds: 0
@@ -65,5 +68,6 @@ evals:
     chapter_hit_rate: 0.90
     faithfulness: 0.85
     plan_quality: 4.0
+    judge_discrimination: 0.8
     max_fallback_rate: 0.10
     p95_seconds: 20

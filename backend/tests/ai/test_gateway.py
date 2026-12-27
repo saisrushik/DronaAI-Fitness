@@ -157,3 +157,17 @@ def test_providers_follow_the_configured_order_and_skip_missing_keys() -> None:
     # langchain-openrouter takes its timeout in milliseconds, not seconds.
     assert providers[0].chat.request_timeout == 12500
     assert "or-key" not in repr(settings) and "groq-key" not in repr(settings)
+
+def test_sampling_parameters_reach_every_provider() -> None:
+    settings = AISettings(
+        _env_file=None, SARVAM_API_KEY="s", GROQ_API_KEY="g", GOOGLE_API_KEY="k", OPENROUTER_API_KEY="o"
+    )
+    chats = {p.name: p.chat for p in build_providers(settings)}  # test parameters: top_p 0.9, seed 7
+
+    assert chats["sarvam"].top_p == 0.9  # Sarvam has no seed setting
+    assert chats["groq"].model_kwargs == {"top_p": 0.9, "seed": 7}
+    assert (chats["gemini"].top_p, chats["gemini"].seed) == (0.9, 7)
+    assert (chats["openrouter"].top_p, chats["openrouter"].seed) == (0.9, 7)
+
+    unseeded = build_providers(settings, params.llm.model_copy(update={"seed": None}))
+    assert {p.name: p.chat for p in unseeded}["groq"].model_kwargs == {"top_p": 0.9}

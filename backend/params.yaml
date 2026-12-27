@@ -12,6 +12,13 @@ llm:
 
   # 0 = always the most likely answer, 2 = very varied. Plans need to be consistent.
   temperature: 0.2
+  # Nucleus sampling: the model chooses only among the most likely words whose probabilities
+  # add up to this. 1 = no limit (the providers' usual behaviour); lower is more focused.
+  # Change this or temperature, not both in the same experiment.
+  top_p: 1.0
+  # A whole number makes a provider give the same answer to the same prompt where it can.
+  # Groq, Gemini and OpenRouter accept one; Sarvam does not. Leave empty to send none.
+  seed:
   max_output_tokens: 4096
 
   # Seconds one provider call may take, and seconds the whole plan request may take
@@ -99,6 +106,11 @@ evals:
   judge_order: [gemini, groq, openrouter, sarvam]
   judge_temperature: 0
 
+  # The judge is checked as well. The best-marked plans of a run are spoiled on purpose (their
+  # explanations removed; marked against the wrong customer) and marked again. This is how
+  # many plans are spoiled; each one costs two more judge calls. 0 switches the check off.
+  judge_check_plans: 6
+
   # Sarvam Prism gives a second opinion on plan safety as a probability. A plan the code checks
   # passed is listed for a human to review when Prism's "unsafe" probability reaches this value.
   safety_model: sarvam-prism
@@ -119,8 +131,11 @@ evals:
     chapter_hit_rate: 0.90
     # RAGAS: share of the plan's reasons that are supported by what the model was given.
     faithfulness: 0.85
-    # Judge's average mark, from 1 to 5.
+    # Judge's average mark, from 1 to 5, over six dimensions.
     plan_quality: 4.0
+    # Share of the spoiled plans that the judge marked down by at least one mark. A judge
+    # below this is too lenient for its plan_quality score to mean anything.
+    judge_discrimination: 0.8
     # Share of plans where the AI draft could not be used and the rule-based plan was saved.
     max_fallback_rate: 0.10
     # 95% of plans must be drafted within this many seconds.
