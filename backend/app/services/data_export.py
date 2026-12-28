@@ -13,6 +13,7 @@ from app.db.models import (
     Coach,
     CustomerRequest,
     GuardrailEvent,
+    MedicalDocument,
     Notification,
     ProgressLog,
     User,
@@ -114,6 +115,14 @@ async def build_export(db: AsyncSession, user: User) -> dict:
         .order_by(BodyMeasurement.recorded_at)
     )
     data["body_measurements"] = [_row(m) for m in measurements.all()]
+
+    documents = await db.scalars(
+        select(MedicalDocument)
+        .where(MedicalDocument.customer_id == customer.id)
+        .order_by(MedicalDocument.created_at)
+    )
+    # The uploaded files are not kept, so the analyses are all there is to export.
+    data["medical_history"] = [_row(d) for d in documents.all()]
 
     logs = await db.scalars(
         select(ProgressLog)

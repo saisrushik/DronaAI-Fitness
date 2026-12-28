@@ -24,13 +24,51 @@ export interface ChatSession {
 /** "blocked" means a safety check replaced the answer. */
 export type MessageStatus = "complete" | "stopped" | "blocked";
 
+/** A medical document sent with a message. */
+export interface Attachment {
+  id: string;
+  name: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   status: MessageStatus;
+  attachment: Attachment | null;
+  /** For an answer: the code of the language it is written in. null on the user's messages. */
+  language: string | null;
   created_at: string;
 }
+
+// A message shown before the server has stored it has an ID that starts with this.
+const LOCAL_ID = "local-";
+let localIds = 0;
+
+/** A message that exists only on this screen, shown until the stored one is known. */
+export function localMessage(
+  role: ChatMessage["role"],
+  content: string,
+  extra: Partial<Pick<ChatMessage, "status" | "attachment">> = {},
+): ChatMessage {
+  localIds += 1;
+  return {
+    id: `${LOCAL_ID}${localIds}`,
+    role,
+    content,
+    status: "complete",
+    attachment: null,
+    language: null,
+    created_at: new Date().toISOString(),
+    ...extra,
+  };
+}
+
+/** False for a message that exists only on this screen, so the server cannot be asked about it. */
+export const isStored = (message: ChatMessage) => !message.id.startsWith(LOCAL_ID);
+
+/** The language an answer is in when the server does not say. */
+export const DEFAULT_LANGUAGE = "en-IN";
 
 export const MAX_MESSAGE_LENGTH = 2000;
 export const MAX_TITLE_LENGTH = 80;
@@ -44,6 +82,26 @@ export const chatApi = {
   messages: (id: string) => api.get<ChatMessage[]>(`/chat/sessions/${id}/messages`),
   people: () => api.get<Person[]>("/chat/people"),
 };
+
+// Translations fetched so far, kept while the page is open so going back to one is instant.
+const translations = new Map<string, string>();
+const translationKey = (messageId: string, language: string) => `${messageId}|${language}`;
+
+/** A translation already fetched on this page, if there is one. */
+export const knownTranslation = (messageId: string, language: string) =>
+  translations.get(translationKey(messageId, language));
+
+/** An answer in another language. `language` is a code such as "hi-IN". */
+export async function translateMessage(messageId: string, language: string): Promise<string> {
+  const known = knownTranslation(messageId, language);
+  if (known !== undefined) return known;
+  const { text } = await api.post<{ language: string; text: string }>(
+    `/chat/messages/${messageId}/translate`,
+    { language },
+  );
+  translations.set(translationKey(messageId, language), text);
+  return text;
+}
 
 /** One event from the answer stream. */
 export type StreamEvent =
@@ -129,6 +187,8 @@ interface NewMessage {
   focus_id: string | null;
   /** Code of the language to answer in. null means English. */
   language: string | null;
+  /** A medical document the customer uploaded just before, sent with the message. */
+  document_id?: string;
 }
 
 /**

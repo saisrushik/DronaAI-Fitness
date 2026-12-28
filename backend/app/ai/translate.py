@@ -1,0 +1,113 @@
+"""Translates text with Sarvam Translate.
+
+One call takes a limited number of characters, so a long text is sent in pieces cut at line
+ends (or, inside a very long line, at sentence ends) and put back together in order.
+"""
+
+import logging
+import re
+from functools import lru_cache
+from typing import Protocol
+
+import httpx
+
+from app.ai.config import ai_settings
+from app.ai.params import params
+
+logger = logging.getLogger(__name__)
+
+API = "https://api.sarvam.ai/translate"
+_SENTENCE_END = re.compile(r"(?<=[.!?\u0964])\s+")
+
+
+class TranslationError(Exception):
+    """The text could not be translated. The message is written for the user."""
+
+
+class Translator(Protocol):
+    async def translate(self, text: str, source: str, target: str) -> str:
+        """`text` (at most one call's worth) in the target language. Codes such as "hi-IN"."""
+
+
+class SarvamTranslator:
+    def __init__(
+        self, api_key: str, *, model: str, timeout_seconds: float, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        self._headers = {"api-subscription-key": api_key}
+        self._model = model
+        self._timeout = timeout_seconds
+        self._transport = transport  # tests pass a fake one
+
+    async def translate(self, text: str, source: str, target: str) -> str:
+        body = {
+            "input": text,
+            "source_language_code": source,
+            "target_language_code": target,
+            "model": self._model,
+        }
+        try:
+            async with httpx.AsyncClient(
+                headers=self._headers, timeout=self._timeout, transport=self._transport
+            ) as client:
+                response = await client.post(API, json=body)
+        except httpx.HTTPError as exc:
+            logger.warning("Sarvam Translate could not be reached: %s", type(exc).__name__)
+            raise TranslationError("The translation service could not be reached. Please try again.") from exc
+        if response.status_code == 429:
+            raise TranslationError("The translation service is busy. Please try again in a minute.")
+        if response.status_code >= 400:
+            logger.warning("Sarvam Translate answered with status %s", response.status_code)
+            raise TranslationError("This answer could not be translated just now.")
+        return str(response.json()["translated_text"])
+
+
+@lru_cache
+def get_translator() -> Translator | None:
+    """None when there is no Sarvam key."""
+    key = ai_settings.key_for("sarvam")
+    if not key:
+        return None
+    settings = params.translation
+    return SarvamTranslator(key, model=settings.model, timeout_seconds=settings.timeout_seconds)
+
+
+def _cut(line: str, limit: int) -> list[str]:
+    """A line longer than the limit, cut at sentence ends, or at the limit if it must be."""
+    parts: list[str] = []
+    current = ""
+    for sentence in _SENTENCE_END.split(line):
+        if current and len(current) + 1 + len(sentence) > limit:
+            parts.append(current)
+            current = ""
+        while len(sentence) > limit:
+            parts.append(sentence[:limit])
+            sentence = sentence[limit:]
+        current = f"{current} {sentence}".strip()
+    return [*parts, current] if current else parts
+
+
+def pieces(text: str, limit: int) -> list[str]:
+    """The text in pieces of at most `limit` characters, cut at line ends where possible.
+    They are put back together with a line end between them."""
+    result: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in text.split("\n"):
+        for part in _cut(line, limit) if len(line) > limit else [line]:
+            if current and size + 1 + len(part) > limit:
+                result.append("\n".join(current))
+                current, size = [], 0
+            current.append(part)
+            size += len(part) + (1 if len(current) > 1 else 0)
+    if current:
+        result.append("\n".join(current))
+    return result
+
+
+async def translate_text(translator: Translator, text: str, source: str, target: str) -> str:
+    """The whole text in the target language, with its lines and paragraphs kept."""
+    translated = []
+    for piece in pieces(text, params.translation.max_chars_per_call):
+        # A piece with nothing in it (blank lines) needs no call.
+        translated.append(await translator.translate(piece, source, target) if piece.strip() else piece)
+    return "\n".join(translated)

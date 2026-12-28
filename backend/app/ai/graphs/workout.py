@@ -1,11 +1,12 @@
 """Workout plan: the LLM chooses and explains; code decides days, sets, reps and safety."""
 
 import copy
+from collections.abc import Sequence
 
 from app.ai import prompts
 from app.ai.catalog import ALL_EXERCISES, allowed_exercises
 from app.ai.context import build_context
-from app.ai.graphs.text import AI_NOTE, body_comment_errors, clip
+from app.ai.graphs.text import AI_NOTE, MAX_QUERIES, NO_MEDICAL_HISTORY, body_comment_errors, clip
 from app.ai.graphs.workflow import PlanSpec
 from app.ai.schemas import WorkoutDraft
 from app.db.models import Customer
@@ -72,7 +73,11 @@ def _safety(customer: Customer, baseline: dict) -> list[dict]:
     return events
 
 
-def workout_spec(customer: Customer) -> PlanSpec:
+def workout_spec(
+    customer: Customer, medical_history: str = "", history_queries: Sequence[str] = ()
+) -> PlanSpec:
+    """`medical_history` is the customer's medical history as text for the prompt, and
+    `history_queries` are handbook searches that follow from it. Both may be empty."""
     baseline = generate_workout_plan(customer)
     slots = baseline["days"]
     first = slots[0]["exercises"][0]
@@ -85,6 +90,7 @@ def workout_spec(customer: Customer) -> PlanSpec:
         return prompts.render(
             "workout",
             context=context,
+            medical_history=medical_history or NO_MEDICAL_HISTORY,
             days_per_week=len(slots),
             sets=sets,
             reps=reps,
@@ -161,7 +167,7 @@ def workout_spec(customer: Customer) -> PlanSpec:
     return PlanSpec(
         kb="workout",
         schema=WorkoutDraft,
-        queries=_queries(customer, len(slots)),
+        queries=[*history_queries, *_queries(customer, len(slots))][:MAX_QUERIES],
         messages=messages,
         validate=validate,
         build=build,

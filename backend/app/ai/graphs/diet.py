@@ -1,11 +1,12 @@
 """Diet plan: the LLM chooses meals from the allowed foods; code scales every portion."""
 
 import math
+from collections.abc import Sequence
 
 from app.ai import prompts
 from app.ai.catalog import allowed_foods
 from app.ai.context import build_context
-from app.ai.graphs.text import AI_NOTE, body_comment_errors, clip
+from app.ai.graphs.text import AI_NOTE, MAX_QUERIES, NO_MEDICAL_HISTORY, body_comment_errors, clip
 from app.ai.graphs.workflow import PlanSpec
 from app.ai.schemas import DietDraft
 from app.db.models import Customer
@@ -40,7 +41,11 @@ def _queries(customer: Customer) -> list[str]:
     return queries[:6]
 
 
-def diet_spec(customer: Customer) -> PlanSpec:
+def diet_spec(
+    customer: Customer, medical_history: str = "", history_queries: Sequence[str] = ()
+) -> PlanSpec:
+    """`medical_history` is the customer's medical history as text for the prompt, and
+    `history_queries` are handbook searches that follow from it. Both may be empty."""
     baseline = generate_diet_plan(customer)
     targets = baseline["targets"]
     calories = targets["target_calories"]
@@ -79,6 +84,7 @@ def diet_spec(customer: Customer) -> PlanSpec:
         return prompts.render(
             "diet",
             context=context,
+            medical_history=medical_history or NO_MEDICAL_HISTORY,
             calories=calories,
             protein=targets["protein_g"],
             carbs=targets["carbs_g"],
@@ -194,7 +200,7 @@ def diet_spec(customer: Customer) -> PlanSpec:
     return PlanSpec(
         kb="diet",
         schema=DietDraft,
-        queries=_queries(customer),
+        queries=[*history_queries, *_queries(customer)][:MAX_QUERIES],
         messages=messages,
         validate=validate,
         build=build,

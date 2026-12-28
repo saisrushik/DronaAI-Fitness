@@ -30,3 +30,12 @@ export function PaperclipIcon(props: IconProps) {
     </Icon>
   );
 }
+
+/** Points down. Turn it with `rotate-180` for a part that is open. */
+export function ChevronDownIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6 9l6 6 6-6" />
+    </Icon>
+  );
+}

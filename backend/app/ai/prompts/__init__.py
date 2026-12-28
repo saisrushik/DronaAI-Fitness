@@ -38,7 +38,13 @@ def chat_system(role: str, **values: object) -> str:
     return _chat_text(role, params.chat.prompt_versions[role]).format(**values)
 
 
-def render(name: str, **values: object) -> list[BaseMessage]:
-    """The system and human messages for a prompt, with the placeholders filled in."""
-    system, human = _load(name, params.plans.prompt_versions[name])
+def render_version(name: str, version: str, **values: object) -> list[BaseMessage]:
+    """The system and human messages of one version of a prompt, with the placeholders
+    filled in. Only the human part has placeholders."""
+    system, human = _load(name, version)
     return [SystemMessage(content=system), HumanMessage(content=human.format(**values).strip())]
+
+
+def render(name: str, **values: object) -> list[BaseMessage]:
+    """A plan prompt, in the version set in params.yaml."""
+    return render_version(name, params.plans.prompt_versions[name], **values)

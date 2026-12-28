@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from app.core.security import validate_password
+from app.schemas.medical import MedicalDocumentResponse
 
 Role = Literal["customer", "coach"]
 Gender = Literal["male", "female", "other"]
@@ -626,3 +627,5 @@ class CustomerDetail(CustomerSummary):
     metrics: dict | None
     plans: list[PlanResponse]
     reviews: list[WeeklyReviewResponse] = []
+    # The analyses of the medical documents the customer uploaded, newest first.
+    medical_history: list[MedicalDocumentResponse] = []

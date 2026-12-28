@@ -8,6 +8,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
 
 from app.api.router import api_router
+from app.api.routes.medical_documents import max_upload_bytes
 from app.core.config import settings
 from app.core.rate_limit import limiter
 
@@ -51,6 +52,14 @@ async def security_headers(
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # The largest legitimate payload (a full week of meal changes) is a few kilobytes.
 MAX_BODY_BYTES = 256 * 1024
+# The one exception: a medical document is uploaded as the body of the request. The route
+# counts the bytes as they arrive as well, so a request that hides its size is still stopped.
+UPLOAD_PATH = f"{settings.API_V1_PREFIX}/medical-documents"
+
+
+def _body_limit(request: Request) -> int:
+    is_upload = request.method == "POST" and request.url.path.rstrip("/") == UPLOAD_PATH
+    return max_upload_bytes() if is_upload else MAX_BODY_BYTES
 
 
 @app.middleware("http")
@@ -64,7 +73,7 @@ async def guard_requests(
         return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
 
     content_length = request.headers.get("content-length", "")
-    if content_length.isdigit() and int(content_length) > MAX_BODY_BYTES:
+    if content_length.isdigit() and int(content_length) > _body_limit(request):
         return JSONResponse({"detail": "Request body too large"}, status_code=413)
 
     return await call_next(request)

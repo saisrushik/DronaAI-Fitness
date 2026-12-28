@@ -153,7 +153,7 @@ async def test_nothing_personal_but_the_first_name_is_sent_and_tools_cannot_name
         assert private not in everything
     assert assistant.chat.tools == [
         "get_my_profile", "get_my_workout_plan", "get_my_diet_plan", "get_my_progress",
-        "get_my_health_metrics", "log_measurements",
+        "get_my_health_metrics", "log_measurements", "get_my_medical_history", "read_medical_document",
         "get_my_coach", "report_injury", "list_my_requests", "send_request", "request_meal_change",
         "search_handbook",
     ]

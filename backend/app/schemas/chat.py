@@ -34,6 +34,13 @@ class ChatSessionResponse(BaseModel):
     updated_at: datetime
 
 
+class Attachment(BaseModel):
+    """A medical document sent with a message."""
+
+    id: uuid.UUID
+    name: str
+
+
 class ChatMessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -41,6 +48,10 @@ class ChatMessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     status: Literal["complete", "stopped", "blocked"]
+    attachment: Attachment | None = None
+    # For an answer: the code of the language it is written in, such as "en-IN". It can be
+    # translated into any other language.
+    language: str | None = None
     created_at: datetime
 
 
@@ -61,6 +72,8 @@ class SendMessage(_Trimmed):
     focus_id: uuid.UUID | None = None
     # The language to answer in, as a code. None means English.
     language: str | None = None
+    # A medical document of the customer's own, uploaded just before, sent with the message.
+    document_id: uuid.UUID | None = None
 
     @field_validator("language")
     @classmethod
@@ -68,3 +81,20 @@ class SendMessage(_Trimmed):
         if value is not None and value not in LANGUAGES:
             raise ValueError("That language is not supported")
         return value
+
+
+class TranslateMessage(BaseModel):
+    # The language to translate the answer into, as a code.
+    language: str
+
+    @field_validator("language")
+    @classmethod
+    def _known_language(cls, value: str) -> str:
+        if value not in LANGUAGES:
+            raise ValueError("That language is not supported")
+        return value
+
+
+class TranslationResponse(BaseModel):
+    language: str
+    text: str

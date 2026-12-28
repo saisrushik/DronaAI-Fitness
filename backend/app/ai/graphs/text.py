@@ -35,3 +35,8 @@ def body_comment_errors(texts: Iterable[tuple[str, str]]) -> list[str]:
                 "without mentioning their body, weight category or measurements."
             )
     return errors
+
+# What the prompt shows when the customer has uploaded no medical documents.
+NO_MEDICAL_HISTORY = "None on file."
+# The most handbook searches made for one plan.
+MAX_QUERIES = 6

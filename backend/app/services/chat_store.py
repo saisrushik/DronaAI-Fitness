@@ -10,8 +10,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ChatMessage, ChatSession, Coach, Customer, User
-from app.schemas.chat import TITLE_MAX_CHARS, ChatSessionResponse, Person
+from app.ai.chat.languages import ENGLISH, LANGUAGES
+from app.db.models import ChatMessage, ChatSession, Coach, Customer, MedicalDocument, User
+from app.schemas.chat import TITLE_MAX_CHARS, Attachment, ChatMessageResponse, ChatSessionResponse, Person
 
 NEW_TITLE = "New chat"
 COACH_HANDLE = "coach"
@@ -175,3 +176,74 @@ def add_message(
     db.add(message)
     session.updated_at = now
     return message
+
+
+async def own_message(db: AsyncSession, user: User, message_id: uuid.UUID) -> ChatMessage | None:
+    """The message, only if it is in one of this user's sessions."""
+    return await db.scalar(
+        select(ChatMessage)
+        .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+        .where(ChatMessage.id == message_id, ChatSession.user_id == user.id)
+    )
+
+
+# --- What a message carries besides its text ---
+
+_CODE_BY_NAME = {name: code for code, name in LANGUAGES.items()}
+
+
+def attachment_of(message: ChatMessage) -> Attachment | None:
+    """The medical document sent with a message, if there was one. It may since have been
+    deleted from the medical history; the message still says that it was attached."""
+    document = (message.meta or {}).get("document")
+    return Attachment(id=uuid.UUID(document["id"]), name=document["name"]) if document else None
+
+
+def language_of(message: ChatMessage) -> str:
+    """The code of the language an answer is written in. The fixed replies (an answer that
+    was blocked, the emergency reply) are in English whatever the session's language."""
+    meta = message.meta or {}
+    if message.status == "blocked" or meta.get("rule") == "emergency":
+        return ENGLISH
+    return meta.get("language_code") or _CODE_BY_NAME.get(meta.get("language", ""), ENGLISH)
+
+
+def message_response(message: ChatMessage) -> ChatMessageResponse:
+    is_answer = message.role == "assistant"
+    return ChatMessageResponse(
+        id=message.id,
+        role=message.role,
+        content=message.content,
+        status=message.status,
+        attachment=attachment_of(message),
+        language=language_of(message) if is_answer else None,
+        created_at=message.created_at,
+    )
+
+
+async def documents_in_conversation(
+    db: AsyncSession, user: User, session: ChatSession
+) -> list[MedicalDocument]:
+    """The customer's medical documents attached in this session that still exist, oldest
+    first. A follow-up such as "what does it say about my sugar?" is about one of them."""
+    if user.customer is None:
+        return []
+    metas = await db.scalars(
+        select(ChatMessage.meta)
+        .where(
+            ChatMessage.session_id == session.id,
+            ChatMessage.role == "user",
+            ChatMessage.meta.is_not(None),
+        )
+        .order_by(ChatMessage.created_at, ChatMessage.id)
+    )
+    ids = list(dict.fromkeys(uuid.UUID(meta["document"]["id"]) for meta in metas.all() if meta.get("document")))
+    if not ids:
+        return []
+    found = await db.scalars(
+        select(MedicalDocument).where(
+            MedicalDocument.id.in_(ids), MedicalDocument.customer_id == user.customer.id
+        )
+    )
+    by_id = {document.id: document for document in found.all()}
+    return [by_id[document_id] for document_id in ids if document_id in by_id]

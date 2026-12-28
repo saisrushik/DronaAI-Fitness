@@ -274,6 +274,28 @@ class BodyMeasurement(Base):
     customer: Mapped[Customer] = relationship(back_populates="measurements")
 
 
+class MedicalDocument(Base):
+    """One entry of a customer's medical history: the analysis of a medical document they
+    uploaded. The file itself, and the text read from it, are not kept."""
+
+    __tablename__ = "medical_documents"
+
+    id: Mapped[uuid.UUID] = _pk()
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    file_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(10), nullable=False)  # pdf | png | jpg
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    pages: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="profile")  # profile | chat
+    # What was worked out from the document: its type, a summary, the findings, the conditions
+    # it states, medicines and advice as written, and precautions for training and eating.
+    analysis: Mapped[dict] = mapped_column(JsonList, nullable=False)
+    # Set in Python, so two documents added in the same second keep their order.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+
+
 class ProgressLog(Base):
     """A customer's daily check-in: workout done, meals eaten and how they felt."""
 

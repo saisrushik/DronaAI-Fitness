@@ -119,15 +119,15 @@ plans:
   # Which prompt file is used: app/ai/prompts/{name}_{version}.md. A released prompt is never
   # edited; add a new file (workout_v2.md) and change the version here.
   prompt_versions:
-    workout: v1
-    diet: v1
+    workout: v2
+    diet: v2
 
 # Chat assistant.
 chat:
-  # Released prompts are never edited. Add chat_customer_v5.md and change the version here.
+  # Released prompts are never edited. Add chat_customer_v6.md and change the version here.
   prompt_versions:
-    customer: v4
-    coach: v4
+    customer: v5
+    coach: v5
 
   # A little more varied than plan drafts, which use llm.temperature.
   temperature: 0.4
@@ -162,6 +162,37 @@ chat:
     injury_alert_threshold: 0.7
     # When Prism cannot be reached: "block" sends nothing, "allow" sends the answer unchecked.
     when_unavailable: block
+
+# Medical documents a customer uploads (profile page or chat). The file is read by Sarvam
+# Document AI and analysed; only the analysis is stored, as the customer's medical history.
+documents:
+  # app/ai/prompts/medical_report_{version}.md. A released prompt is never edited.
+  prompt_version: v1
+  # Only these providers may read the text of an uploaded document. With Sarvam alone, a
+  # document cannot be analysed while Sarvam's model is down; the customer is asked to retry.
+  analysis_providers: [sarvam]
+  # The main language of the documents. en-IN also reads the Indian languages mixed into them.
+  language: en-IN
+  # Larger files are refused. Document AI itself reads up to 20 pages.
+  max_file_mb: 10
+  # Text beyond this is not sent for analysis.
+  max_text_chars: 24000
+  # Seconds Document AI may take to read a file, and seconds between checks on it.
+  read_timeout_seconds: 120
+  poll_seconds: 2
+  # Seconds the analysis of the text may take.
+  analysis_budget_seconds: 90
+  # Documents one customer may keep. They delete one to add another.
+  max_per_customer: 20
+  # The newest documents whose summaries are given to the plan writer.
+  used_in_plans: 5
+
+# Translating a chat answer into another language (Sarvam Translate).
+translation:
+  model: sarvam-translate:v1
+  # One call takes at most 2000 characters with this model. Longer answers are sent in pieces.
+  max_chars_per_call: 1800
+  timeout_seconds: 30
 
 # Evaluation pipeline (python -m evals.run). Not used by the running app.
 evals:

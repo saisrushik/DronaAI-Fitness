@@ -18,6 +18,7 @@ from app.db.models import (
     Coach,
     Customer,
     CustomerRequest,
+    MedicalDocument,
     ProgressLog,
     User,
     WorkoutDietPlan,
@@ -340,3 +341,81 @@ def requests_text(requests: list[CustomerRequest], for_coach: bool) -> str:
     if len(requests) > len(shown):
         lines.append(f"({len(requests) - len(shown)} older requests are not shown.)")
     return "\n".join(lines)
+
+
+# --- Medical history ---
+
+_FLAG_WORDS = {"high": "high", "low": "low", "abnormal": "abnormal", "normal": "normal"}
+_SOFTWARE_NOTE = (
+    "This analysis was made by software from the uploaded file. It can misread a document, "
+    "and it is not a diagnosis."
+)
+
+
+def document_reference(document: MedicalDocument) -> str:
+    """A short name for a medical document, so it can be pointed at in a conversation."""
+    return document.id.hex[:8]
+
+
+def _document_head(document: MedicalDocument) -> str:
+    record = document.analysis
+    dated = f", dated {record['report_date']}" if record.get("report_date") else ""
+    return (
+        f"Document {document_reference(document)}: {record['document_type']}{dated} "
+        f"(file {document.file_name}, added {document.created_at:%d %B %Y})."
+    )
+
+
+def _listed(label: str, items: list[str]) -> list[str]:
+    return [f"  {label}: {'; '.join(items)}"] if items else []
+
+
+def _protected(record: dict) -> list[str]:
+    areas = [area.replace("_", " ") for area in record.get("protect_areas", [])]
+    return _listed("Body areas new workout plans leave out exercises for", areas)
+
+
+def _precaution_lines(record: dict) -> list[str]:
+    return [
+        *_listed("Conditions the document states", record.get("conditions", [])),
+        *_listed("Training precautions", record.get("exercise_precautions", [])),
+        *_listed("Eating precautions", record.get("diet_precautions", [])),
+        *_protected(record),
+    ]
+
+
+def medical_history_text(documents: list[MedicalDocument]) -> str:
+    """Every document in short: what it is, its summary, and the precautions."""
+    if not documents:
+        return (
+            "No medical document has been uploaded. One can be added with the paperclip in "
+            "the chat, or on the Profile page under Medical documents."
+        )
+    lines: list[str] = []
+    for document in documents:
+        record = document.analysis
+        lines += [_document_head(document), f"  Summary: {record['summary']}", *_precaution_lines(record)]
+    return "\n".join([*lines, _SOFTWARE_NOTE])
+
+
+def _finding_line(finding: dict) -> str:
+    line = f"    {finding['name']}: {finding.get('value') or 'not given'}"
+    if finding.get("reference_range"):
+        line += f" (reference range {finding['reference_range']})"
+    flag = _FLAG_WORDS.get(finding.get("flag", ""))
+    return f"{line} [{flag}]" if flag else line
+
+
+def medical_document_text(document: MedicalDocument) -> str:
+    """One document in full: every finding, and what is written on it."""
+    record = document.analysis
+    lines = [_document_head(document), f"  Summary: {record['summary']}"]
+    if record.get("findings"):
+        lines += ["  Findings:", *(_finding_line(finding) for finding in record["findings"])]
+    lines += _listed("Conditions the document states", record.get("conditions", []))
+    lines += _listed("Medicines as written on it", record.get("medicines", []))
+    lines += _listed("Doctor's advice as written on it", record.get("doctor_advice", []))
+    lines += _listed("Training precautions", record.get("exercise_precautions", []))
+    lines += _listed("Eating precautions", record.get("diet_precautions", []))
+    lines += _protected(record)
+    return "\n".join([*lines, f"  {_SOFTWARE_NOTE}"])

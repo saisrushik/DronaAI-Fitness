@@ -30,7 +30,7 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 - **Age limit** of 18–70 enforced at registration (BRD FR-7.6).
 
 ### Your data (GDPR, BRD FR-1.9 / FR-1.10)
-- **Download my data** — profile, plans, measurements, progress logs, requests, notifications and sign-in sessions as one JSON file.
+- **Download my data** — profile, plans, measurements, medical history, progress logs, requests, notifications and sign-in sessions as one JSON file.
 - **Delete account** — password-confirmed and permanent. The `users` row is deleted and foreign keys cascade to everything the user owns.
 - When a coach deletes their account, their customers are released and notified. They keep their plans and request history.
 - **Leave coach** — a customer can remove their coach's access at any time. Pending requests are closed and the coach is notified. To change coach, the customer then gives their share code to the new coach.
@@ -109,7 +109,7 @@ The only way to generate a plan, so plans cannot be generated until the AI layer
 - **LLM gateway:** tries Sarvam, then Groq, then Google Gemini, then OpenRouter. A failing provider is retried once, then skipped and paused.
 - **Always a safe result:** a draft that breaks a rule gets one correction. If it still fails, or no provider answers, the rule-based plan is saved as the draft instead and the coach is told why.
 - **Coach review:** every plan is stored as a draft. The customer sees nothing until the coach sends it, and is notified when they do.
-- **Privacy:** providers receive only derived values (age band, goal, targets, diet type, allergen groups, injuries by body part, and a body fat estimate and waist-to-height ratio worked out from the waist, neck and hip measurements). Never names, emails, dates of birth or free-text notes.
+- **Privacy:** providers receive only derived values (age band, goal, targets, diet type, allergen groups, injuries by body part, and a body fat estimate and waist-to-height ratio worked out from the waist, neck and hip measurements), and, when the customer has uploaded medical documents, the summaries and precautions the app keeps of them. Never names, emails, dates of birth or free-text notes.
 - **Tracing:** every request is traced in LangSmith (and in MLflow on a developer's computer), and the trace ID is stored on the plan.
 - **One place for model parameters:** models, provider order, temperature, top-p, seed, timeouts, retries, embedding and retrieval settings are all in [backend/params.yaml](backend/params.yaml). Keys and switches stay in `backend/.env`.
 - **Evaluation pipeline:** `python -m evals.run` drafts plans for 60 invented customers and asks the handbooks 100 questions with real providers, then scores them: code checks for safety (must be 100%), RAGAS for faithfulness and retrieval, a judge model that audits each plan against a 20-point checklist, and Sarvam Prism as a safety second opinion. The judge is checked too: plans spoiled on purpose must be marked down. Runs are tracked in MLflow. It also replays 10 simulated provider outages. A failed gate exits with an error. See [AI_SETUP.md](AI_SETUP.md), section 10.
@@ -129,7 +129,9 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 - **Requests from the chat:** a customer can ask the assistant to send their coach a question, a workout change, a diet change or a meal change, and to say what became of earlier requests. A coach can list their customers' requests and have the assistant send their answer or decline one. Answers are always named: **AI answer** (the assistant's) and **Coach answer** (the coach's).
 - **Injury alerts:** when a customer says they are hurt, their coach is alerted without being asked. The alert is an injury request on the coach's Requests page, shown as **AI answered** with the assistant's answer, and stays open for the coach's own response. Prism reads each message as a backstop, so the alert does not depend on the model alone.
 - **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
-- **Not connected yet:** the microphone (Sarvam Saaras), read-aloud (Sarvam Bulbul), translate (Sarvam Translate) and attachment (Sarvam Document AI) buttons are in place and say so when hovered, but no Sarvam model is called for them. The customer profile has the same placeholder for uploading medical documents.
+- **Medical documents:** a customer attaches a medical report, a scan report or a prescription (PDF, PNG or JPG) in the chat or on the profile. **Sarvam Document AI** reads it and Sarvam's model analyses it; only the analysis is kept, as the customer's medical history. The customer can ask about it over several messages, their coach sees it, and it is used when plans are drafted. Body areas a document says to protect are left out of workout plans by code, not left to the model. The customer can delete a document at any time. See [AI_SETUP.md](AI_SETUP.md), section 13, and the samples in [test_documents](test_documents/README.md).
+- **Translation:** any answer can be translated with **Sarvam Translate** into any supported language except the one it is already in.
+- **Not connected yet:** the microphone (Sarvam Saaras) and read-aloud (Sarvam Bulbul) buttons are in place and say so when hovered, but no Sarvam model is called for them.
 
 ---
 
@@ -141,7 +143,7 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
-| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation) |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation), Sarvam Document AI (medical documents), Sarvam Translate (chat answers) |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -196,6 +198,7 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | `customers` | share_code, date_of_birth, gender, country, height, weight, waist, neck, hip, activity_level, primary_goal, diet_type, budget_level, stress_level, training_experience, training_location, training_days_per_week, dietary_preferences (JSONB), medical_conditions (JSONB), injuries (JSONB: body_part, severity, recovery_status, date_of_injury, notes), profile_updated_at, calorie_adjustment (kcal/day from weekly reviews), `coach_id` |
 | `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
+| `medical_documents` | file_name, file_type, size, pages, source (profile/chat), analysis (JSONB: summary, findings, conditions, medicines, advice, precautions). The medical history; the file itself is not stored |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
 | `customer_requests` | request_type (meal/workout/diet/injury/query), status, description, requested/approved meals (JSONB), coach_note (the coach answer), ai_answer (the chat assistant's answer) |
 | `notifications` | message, kind (general/health/health_urgent), read_at, optional `request_id` and `customer_id` |
@@ -238,6 +241,9 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | GET | `/plans/my-coach` | Customer |
 | POST | `/plans/my-coach/leave` | Customer — ends coaching |
 | GET, POST | `/measurements` | Customer — measurement history / log a measurement |
+| GET, POST | `/medical-documents` | Customer — medical history / upload a document (the file is the request body) |
+| DELETE | `/medical-documents/{id}` | Customer — delete a document from the medical history |
+| POST | `/chat/messages/{id}/translate` | Translate an answer into another language |
 | GET | `/progress` | Customer — daily check-ins |
 | PUT | `/progress/{date}` | Customer — save a day's check-in |
 | POST | `/progress/{date}/exercises` | Customer — tick a planned exercise on or off |
@@ -340,8 +346,7 @@ npm run build
 
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
-- Voice and translation in the chat assistant (Sarvam speech to text, text to speech and translate)
-- Medical documents and injury photos: upload from the chat and the profile, read with Sarvam Document AI, and questions about them
+- Voice in the chat assistant (Sarvam speech to text and text to speech)
 - Indian food database
 - NeMo Guardrails
 - Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)

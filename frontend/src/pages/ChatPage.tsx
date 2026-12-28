@@ -6,6 +6,7 @@ import MessageList from "../components/chat/MessageList";
 import SessionList from "../components/chat/SessionList";
 import { useAuth, type Role } from "../context/AuthContext";
 import { useChat } from "../hooks/useChat";
+import { useChatAttachment } from "../hooks/useChatAttachment";
 import type { ChatSession } from "../lib/chat";
 
 // Kept short: a long placeholder wraps on a phone and makes the empty box tall.
@@ -18,11 +19,15 @@ const HINTS: Record<Role, string> = {
   customer: "Type @ to mention your coach, # to choose the answer language.",
 };
 
+// Sent when a document is attached and nothing was typed.
+const DOCUMENT_ONLY_MESSAGE = "Please go through the medical document I uploaded.";
+
 const SESSION_LIST_ID = "chat-sessions";
 
 export default function ChatPage() {
   const { user } = useAuth();
   const chat = useChat();
+  const attachment = useChatAttachment();
   const [draft, setDraft] = useState("");
   // Small screens only: the list of chats opens as a panel over the conversation.
   const [listOpen, setListOpen] = useState(false);
@@ -35,10 +40,14 @@ export default function ChatPage() {
 
   const sendDraft = async () => {
     const text = draft;
+    const document = attachment.attached;
     setDraft("");
-    const saved = await chat.send(text);
+    attachment.detach();
+    const saved = await chat.send(text.trim() || (document ? DOCUMENT_ONLY_MESSAGE : ""), document);
+    if (saved) return;
     // Nothing was saved, so hand the text back unless something new has been typed since.
-    if (!saved) setDraft((current) => current || text);
+    setDraft((current) => current || text);
+    if (document) attachment.restore(document);
   };
 
   const openSession = (session: ChatSession) => {
@@ -123,7 +132,17 @@ export default function ChatPage() {
           onFocusChange={chat.changeFocus}
           language={chat.language}
           onLanguageChange={chat.changeLanguage}
-          error={chat.error}
+          attachment={
+            user.role === "customer"
+              ? {
+                  uploading: attachment.uploading,
+                  attached: attachment.attached,
+                  onPick: (file) => void attachment.attach(file),
+                  onRemove: attachment.detach,
+                }
+              : null
+          }
+          error={attachment.error || chat.error}
         />
       </section>
     </div>

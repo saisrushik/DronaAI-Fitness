@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../lib/api";
 import {
   chatApi,
+  localMessage,
   streamAnswer,
+  type Attachment,
   type ChatMessage,
   type ChatSession,
-  type MessageStatus,
   type Person,
   type StreamEvent,
 } from "../lib/chat";
@@ -27,18 +28,6 @@ function errorText(error: unknown): string {
     return "Could not reach the server. Check your connection and try again.";
   }
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
-}
-
-let localIds = 0;
-
-/** A message that exists only on this screen, shown until the stored one is known. */
-function localMessage(
-  role: ChatMessage["role"],
-  content: string,
-  status: MessageStatus = "complete",
-): ChatMessage {
-  localIds += 1;
-  return { id: `local-${localIds}`, role, content, status, created_at: new Date().toISOString() };
 }
 
 /** Everything the chat page shows and can do: the chats, the open conversation and sending. */
@@ -128,7 +117,7 @@ export function useChat() {
     });
     if (!onScreen()) return stored;
     // The server may not have saved the unfinished answer yet, so the text already shown stays.
-    const unsaved = partial ? [localMessage("assistant", partial, "stopped")] : [];
+    const unsaved = partial ? [localMessage("assistant", partial, { status: "stopped" })] : [];
     setMessages((current) => {
       const shown = stored ?? current;
       return shown[shown.length - 1]?.role === "assistant" ? shown : [...shown, ...unsaved];
@@ -137,10 +126,11 @@ export function useChat() {
   };
 
   /**
-   * Sends a message and shows the answer as it arrives.
-   * Resolves to false when the message was not saved, so the caller can give the text back.
+   * Sends a message, with a medical document if one is attached, and shows the answer as it
+   * arrives. Resolves to false when the message was not saved, so the caller can give the
+   * text and the document back.
    */
-  const send = async (content: string): Promise<boolean> => {
+  const send = async (content: string, attachment: Attachment | null = null): Promise<boolean> => {
     const text = content.trim();
     if (!text || running.current || loadingMessages) return false;
 
@@ -149,7 +139,7 @@ export function useChat() {
     // False once the user has left this chat. Anything that arrives after that is dropped.
     const onScreen = () => running.current === controller;
 
-    const sent = localMessage("user", text);
+    const sent = localMessage("user", text, { attachment });
     const countBefore = messages.length;
     // What this message is sent with, to tell later whether the user changed it meanwhile.
     const sentWith = { focusId: focus?.id ?? null, language };
@@ -213,7 +203,12 @@ export function useChat() {
         activeRef.current = session.id;
         setActiveId(session.id);
       }
-      const message = { content: text, focus_id: sentWith.focusId, language: sentWith.language };
+      const message = {
+        content: text,
+        focus_id: sentWith.focusId,
+        language: sentWith.language,
+        document_id: attachment?.id,
+      };
       await streamAnswer(sessionId, message, controller.signal, onEvent);
     } catch (err) {
       failure = err;

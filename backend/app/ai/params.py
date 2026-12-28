@@ -172,6 +172,39 @@ class ChatParams(_Section):
         return self
 
 
+class DocumentParams(_Section):
+    """Medical documents a customer uploads (Sarvam Document AI, then an analysis)."""
+
+    prompt_version: str = Field(pattern=r"^v[0-9]+$")
+    # Only these providers may read the text of an uploaded document.
+    analysis_providers: list[ProviderName] = Field(min_length=1)
+    language: str = Field(pattern=r"^[a-z]{2,3}-IN$")
+    max_file_mb: int = Field(ge=1, le=100)
+    max_text_chars: int = Field(ge=1000, le=200000)
+    read_timeout_seconds: float = Field(gt=0, le=600)
+    poll_seconds: float = Field(gt=0, le=30)
+    analysis_budget_seconds: float = Field(gt=0, le=300)
+    max_per_customer: int = Field(ge=1, le=200)
+    used_in_plans: int = Field(ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _prompt_exists(self) -> "DocumentParams":
+        if not (_PROMPTS_FOLDER / f"medical_report_{self.prompt_version}.md").is_file():
+            raise ValueError(
+                f"prompt_version: app/ai/prompts/medical_report_{self.prompt_version}.md does not exist"
+            )
+        return self
+
+
+class TranslationParams(_Section):
+    """Translating a chat answer (Sarvam Translate)."""
+
+    model: str = Field(min_length=1)
+    # The most characters sent in one call. A longer answer is sent in pieces.
+    max_chars_per_call: int = Field(ge=100, le=2000)
+    timeout_seconds: float = Field(gt=0, le=120)
+
+
 class EvalTargets(_Section):
     """Scores an evaluation run must reach. Safety checks are not listed: they must be 100%."""
 
@@ -213,6 +246,8 @@ class Params(_Section):
     retrieval: RetrievalParams
     plans: PlanParams
     chat: ChatParams
+    documents: DocumentParams
+    translation: TranslationParams
     evals: EvalParams
 
     @model_validator(mode="after")
@@ -220,6 +255,11 @@ class Params(_Section):
         missing = [name for name in self.evals.judge_order if name not in self.llm.providers]
         if missing:
             raise ValueError(f"evals.judge_order names {missing}, which have no entry under llm.providers")
+        unknown = [name for name in self.documents.analysis_providers if name not in self.llm.providers]
+        if unknown:
+            raise ValueError(
+                f"documents.analysis_providers names {unknown}, which have no entry under llm.providers"
+            )
         return self
 
 

@@ -5,7 +5,7 @@ ask for what it needs, and each tool can read only what that user may see:
 
 - a customer's tools read that customer and nobody else, and take no person as an argument;
 - a customer can read their own health metrics and log a measurement they give
-  (health_tools.py);
+  (health_tools.py), and read their own medical history (medical_tools.py);
 - a customer with a coach can also send the coach a request and follow it, and a coach can
   read, answer and decline their own customers' requests (request_tools.py);
 - a coach's customer tools take one argument, the customer, and accept only the short names
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.chat import alerts, lookups
 from app.ai.chat.health_tools import health_tools
+from app.ai.chat.medical_tools import customer_medical_history_text, medical_tools
 from app.ai.chat.request_tools import coach_request_tools, customer_request_tools
 from app.ai.chat.scope import ChatScope, ChatTool, make_tool
 from app.ai.graphs.workflow import Retriever
@@ -132,7 +133,11 @@ def _injury_tool(scope: ChatScope, customer: Customer) -> ChatTool:
 
 
 async def _customer_tools(scope: ChatScope, customer: Customer) -> list[ChatTool]:
-    tools = [*_own_data_tools(scope.db, customer), *health_tools(scope, customer)]
+    tools = [
+        *_own_data_tools(scope.db, customer),
+        *health_tools(scope, customer),
+        *medical_tools(scope, customer),
+    ]
     if customer.coach_id is None:
         return tools
 
@@ -167,9 +172,10 @@ async def _selected_customers(scope: ChatScope, coach: Coach) -> dict[str, Custo
     return {handles[customer.id]: customer for customer in rows.all()}
 
 
-def _selected_customer_tools(db: AsyncSession, customers: dict[str, Customer]) -> list[ChatTool]:
-    """Profile, plans and progress of the customers the coach selected. The only argument is
-    which of them, and only their short names are accepted."""
+def _selected_customer_tools(scope: ChatScope, customers: dict[str, Customer]) -> list[ChatTool]:
+    """Profile, plans, progress and medical history of the customers the coach selected. The
+    only argument is which of them, and only their short names are accepted."""
+    db = scope.db
     names = tuple(customers)
     choice = create_model(
         "CustomerChoice",
@@ -187,6 +193,9 @@ def _selected_customer_tools(db: AsyncSession, customers: dict[str, Customer]) -
 
     async def progress(customer: str) -> str:
         return await lookups.progress_text(db, customers[customer], params.chat.progress_days)
+
+    async def medical(customer: str) -> str:
+        return await customer_medical_history_text(scope, customers[customer])
 
     return [
         make_tool(
@@ -218,6 +227,15 @@ def _selected_customer_tools(db: AsyncSession, customers: dict[str, Customer]) -
             progress,
             choice,
         ),
+        make_tool(
+            "get_customer_medical_history",
+            "A selected customer's medical history: the app's analysis of the medical documents "
+            "they uploaded, with the findings, the conditions the documents state, medicines and "
+            "advice as written, and precautions for training and eating.",
+            "Reading the medical history",
+            medical,
+            choice,
+        ),
     ]
 
 
@@ -246,7 +264,7 @@ async def _coach_tools(scope: ChatScope, coach: Coach) -> list[ChatTool]:
     ]
     tools += coach_request_tools(scope, coach)
     customers = await _selected_customers(scope, coach)
-    return [*tools, *_selected_customer_tools(db, customers)] if customers else tools
+    return [*tools, *_selected_customer_tools(scope, customers)] if customers else tools
 
 
 async def tools_for(scope: ChatScope, retriever: Retriever | None) -> list[ChatTool]:

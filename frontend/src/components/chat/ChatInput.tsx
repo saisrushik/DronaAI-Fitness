@@ -1,9 +1,10 @@
 import { useId, useRef, type FormEvent, type KeyboardEvent } from "react";
-import { MAX_MESSAGE_LENGTH, type Person } from "../../lib/chat";
-import { PaperclipIcon } from "../icons";
+import { MAX_MESSAGE_LENGTH, type Attachment, type Person } from "../../lib/chat";
 import Tooltip from "../Tooltip";
+import AttachButton from "./AttachButton";
 import { MicIcon, SendIcon, StopIcon } from "./icons";
 import InputChip from "./InputChip";
+import { INPUT_BUTTON_OFF, ONE_LINE } from "./inputStyles";
 import { languageName } from "./languages";
 import TagMenu from "./TagMenu";
 import { TAG_MENU_LABELS, tagOptionId } from "./tags";
@@ -16,11 +17,15 @@ const TEXT_AREA =
   "col-start-1 row-start-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 const HIDDEN_COPY = `${TEXT_AREA} invisible border border-transparent px-3 py-2 text-base sm:text-sm`;
 
-// The height of the text box when it holds one line.
-const ONE_LINE = "h-[2.625rem] sm:h-[2.375rem]";
-
-// A button for something that is not available yet. It looks disabled and does nothing.
-const NOT_READY_BUTTON = `grid w-10 shrink-0 cursor-not-allowed place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-300 ${ONE_LINE}`;
+/** Attaching a medical document to the next message. */
+export interface AttachmentControls {
+  /** Name of the file being read, or null. */
+  uploading: string | null;
+  /** The document that goes with the next message, or null. */
+  attached: Attachment | null;
+  onPick: (file: File) => void;
+  onRemove: () => void;
+}
 
 interface Props {
   value: string;
@@ -42,6 +47,8 @@ interface Props {
   /** Code of the language to answer in. null means English. */
   language: string | null;
   onLanguageChange: (code: string | null) => void;
+  /** null for someone who cannot attach documents (a coach). */
+  attachment: AttachmentControls | null;
   error: string;
 }
 
@@ -59,6 +66,7 @@ export default function ChatInput({
   onFocusChange,
   language,
   onLanguageChange,
+  attachment,
   error,
 }: Props) {
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -71,7 +79,11 @@ export default function ChatInput({
     onPickPerson: onFocusChange,
     onPickLanguage: (picked) => onLanguageChange(picked.code),
   });
-  const canSend = !disabled && !answering && value.trim() !== "";
+  const uploading = attachment?.uploading ?? null;
+  const attached = attachment?.attached ?? null;
+  // A document can be sent on its own, without any text.
+  const canSend =
+    !disabled && !answering && !uploading && (value.trim() !== "" || attached !== null);
 
   const send = () => {
     if (!canSend) return;
@@ -101,7 +113,7 @@ export default function ChatInput({
         </p>
       )}
 
-      {(focus || language) && (
+      {(focus || language || uploading || attached) && (
         <div className="mb-2 flex flex-wrap gap-2">
           {focus && (
             <InputChip
@@ -115,6 +127,19 @@ export default function ChatInput({
               label={`Answering in ${languageName(language)}`}
               clearLabel={`Stop answering in ${languageName(language)}`}
               onClear={() => onLanguageChange(null)}
+            />
+          )}
+          {uploading && (
+            <span role="status" className="inline-flex min-w-0 max-w-full">
+              <InputChip label={`Reading ${uploading}…`} />
+            </span>
+          )}
+          {attached && (
+            // The x only takes the document off this message. It stays in the medical history.
+            <InputChip
+              label={`${attached.name} attached`}
+              clearLabel="Remove from this message"
+              onClear={attachment?.onRemove}
             />
           )}
         </div>
@@ -162,21 +187,9 @@ export default function ChatInput({
           </div>
         </div>
 
-        {/* Neither is connected yet. `aria-disabled` keeps them reachable, so the tooltips can
-            explain why. Both tooltips sit above this row, which keeps them inside the card. */}
-        <Tooltip
-          text="Attachments will be added in the next phase, with Sarvam Document AI. You will be able to upload medical documents, scan reports and photos of an injury (PDF, JPG or PNG) and ask questions about them."
-          placement="row-end"
-        >
-          <button
-            type="button"
-            aria-disabled="true"
-            aria-label="Attach a file"
-            className={NOT_READY_BUTTON}
-          >
-            <PaperclipIcon />
-          </button>
-        </Tooltip>
+        {/* Both tooltips sit above this row, which keeps them inside the card. */}
+        <AttachButton onPick={attachment?.onPick ?? null} busy={uploading !== null} />
+        {/* Not connected yet. `aria-disabled` keeps it reachable, so the tooltip can explain why. */}
         <Tooltip
           text="Voice input will be added in the next phase, with Sarvam Saaras (speech to text)."
           placement="row-end"
@@ -185,7 +198,7 @@ export default function ChatInput({
             type="button"
             aria-disabled="true"
             aria-label="Voice input"
-            className={NOT_READY_BUTTON}
+            className={INPUT_BUTTON_OFF}
           >
             <MicIcon />
           </button>

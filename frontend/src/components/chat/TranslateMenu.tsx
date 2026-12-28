@@ -1,17 +1,20 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import Tooltip from "../Tooltip";
 import { CheckIcon, TranslateIcon } from "./icons";
-import { LANGUAGES, type Language } from "./languages";
+import { LANGUAGES, type LanguageCode } from "./languages";
 
 // Space the open menu needs below its button. With less, it opens upwards.
 const MENU_SPACE = 270;
 
 interface Props {
-  selected: Language | null;
-  onSelect: (language: Language) => void;
+  /** Code of the language the answer is written in. It is left out of the menu. */
+  own: string;
+  /** Code of the translation being shown, or null while the answer is shown as written. */
+  selected: string | null;
+  onSelect: (code: LanguageCode) => void;
 }
 
-export default function TranslateMenu({ selected, onSelect }: Props) {
+export default function TranslateMenu({ own, selected, onSelect }: Props) {
   const [open, setOpen] = useState(false);
   const [opensUp, setOpensUp] = useState(false);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -74,17 +77,14 @@ export default function TranslateMenu({ selected, onSelect }: Props) {
     options[(targets[event.key] + options.length) % options.length]?.focus();
   };
 
-  const choose = (language: Language) => {
-    onSelect(language);
+  const choose = (code: LanguageCode) => {
+    onSelect(code);
     close();
   };
 
   return (
     <div ref={wrapper} className="relative">
-      <Tooltip
-        text="Translation will be added in the next phase, with Sarvam Translate."
-        hidden={open}
-      >
+      <Tooltip text="Translate this answer" hidden={open}>
         <button
           ref={trigger}
           type="button"
@@ -112,15 +112,15 @@ export default function TranslateMenu({ selected, onSelect }: Props) {
             opensUp ? "bottom-full mb-1" : "top-full mt-1"
           }`}
         >
-          {LANGUAGES.map((language) => {
-            const checked = language.code === selected?.code;
+          {LANGUAGES.filter((language) => language.code !== own).map((language) => {
+            const checked = language.code === selected;
             return (
               <button
                 key={language.code}
                 type="button"
                 role="menuitemradio"
                 aria-checked={checked}
-                onClick={() => choose(language)}
+                onClick={() => choose(language.code)}
                 className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm text-slate-700 outline-none hover:bg-slate-50 focus:bg-indigo-50 focus:text-indigo-800"
               >
                 {language.name}

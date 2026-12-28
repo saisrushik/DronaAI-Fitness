@@ -7,7 +7,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import CustomerRequest, User
+from app.db.models import CustomerRequest, MedicalDocument, User
 from app.schemas.chat import Person
 
 
@@ -23,6 +23,10 @@ class ChatScope:
     people: list[Person] = field(default_factory=list)
     # The language to answer in, as a code. None means English.
     language: str | None = None
+    # The customer's medical documents attached in this session that still exist, oldest
+    # first, and the one attached to the message being answered.
+    documents: list[MedicalDocument] = field(default_factory=list)
+    attached: MedicalDocument | None = None
     # Injury requests raised with the coach while this message was being answered.
     alerts: list[CustomerRequest] = field(default_factory=list)
     # Questions sent to the coach while this message was being answered. The assistant's

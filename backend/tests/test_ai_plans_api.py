@@ -78,7 +78,7 @@ async def test_ai_draft_is_stored_and_hidden_until_the_coach_sends_it(
     assert (draft["status"], draft["generator"]) == ("draft", "ai")
     assert draft["content"]["days"][0]["exercises"][0]["name"] == SAFE[0]
     assert draft["generation_meta"]["gateway_calls"][0]["provider"] == "p1"
-    assert draft["generation_meta"]["prompt"] == "workout_v1"
+    assert draft["generation_meta"]["prompt"] == "workout_v2"
 
     # It is in the database, with how it was produced.
     async with client.session_factory() as db:  # type: ignore[attr-defined]

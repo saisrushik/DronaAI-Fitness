@@ -12,7 +12,7 @@ The accounts and API keys the AI layer needs, where to get them, and where they 
 
 | # | Service | Used for | Cost | Variable |
 |---|---|---|---|---|
-| 1 | **Sarvam AI** | First-choice LLM for workout and diet plans | Account credits | `SARVAM_API_KEY` |
+| 1 | **Sarvam AI** | First-choice LLM for plans and chat; Prism (safety check); Document AI (reading medical documents); Translate (chat answers) | Account credits | `SARVAM_API_KEY` |
 | 2 | **Groq** | Second LLM in the gateway | Free tier | `GROQ_API_KEY` |
 | 3 | **Google AI Studio** | Third LLM in the gateway, and embeddings | Free tier | `GOOGLE_API_KEY` |
 | 4 | **OpenRouter** | Last LLM in the gateway | Free models | `OPENROUTER_API_KEY` |
@@ -229,7 +229,7 @@ Review the safety chapters first: injuries (workout 12), medical conditions (wor
 
 ### What happens when a coach generates a plan
 
-1. The app builds a profile with no personal details, the list of exercises or foods that are safe for this customer, and the targets it has calculated.
+1. The app builds a profile with no personal details, the list of exercises or foods that are safe for this customer, and the targets it has calculated. If the customer has uploaded medical documents, their summaries and precautions are added (section 13).
 2. It finds the matching approved handbook sections in Pinecone.
 3. The gateway asks Sarvam first, then Groq, Gemini and OpenRouter if a provider fails.
 4. Code checks the draft. One correction is requested if it breaks a rule; after that the rule-based plan is saved as the draft instead, with a note saying why.
@@ -499,14 +499,14 @@ If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the
 
 | User | Tools | Notes |
 |---|---|---|
-| Customer | Own profile, plans, progress, health metrics and coach; handbook search; log a measurement; injury alert; own requests (list, send) | A plan's contents are available only after the customer has accepted it, as on the plan pages. The coach, injury and request tools exist only for a customer who has a coach |
+| Customer | Own profile, plans, progress, health metrics, medical history and coach; handbook search; log a measurement; injury alert; own requests (list, send) | A plan's contents are available only after the customer has accepted it, as on the plan pages. The coach, injury and request tools exist only for a customer who has a coach |
 | Coach, nobody selected in this conversation | Own profile, list of customers (names and goals), handbook search; their customers' requests (list, answer, decline) | Asked about one customer's profile or plans, the assistant asks the coach to select them |
 | Coach, one or more customers selected in this conversation | The above, plus the profile, plans and progress of each of those customers | Only the coach's own customers can be selected; the server checks on every message |
 
 - **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x. A name typed by hand after `@` counts the same.
 - **The conversation remembers who it is about.** Every customer a coach has selected in a session stays available for that session. After "@alex what are his workout plans?", the follow-up "and his diet plan?" is answered about Alex, with or without the chip. The chip only says who is selected right now.
 - **Tools are built for one user and one message.** A customer's tools take no person at all. A coach's customer tools take one argument, the customer, and accept only the short names of that coach's own customers selected in this conversation. Anything else the model writes is refused before a query is made.
-- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, the health metrics (the results of the calculators on My Stats), and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, free-text notes or the body measurements stored in the app. A measurement the customer types into the chat to have it logged is part of their message, so it does reach the provider. When requests are listed, their text is sent too: what the customer asked, the AI answer, the coach answer and, for a coach, the name of the customer who sent each one.
+- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, the health metrics (the results of the calculators on My Stats), and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, free-text notes or the body measurements stored in the app. A measurement the customer types into the chat to have it logged is part of their message, so it does reach the provider. When requests are listed, their text is sent too: what the customer asked, the AI answer, the coach answer and, for a coach, the name of the customer who sent each one. When the medical history is read, the stored analysis is sent (section 13): results, stated conditions, medicines and advice as written, and precautions. The uploaded file and its text are not kept, so they are never sent to the chat model.
 - **Injury alerts are automatic.** When a customer says they are hurt or in pain, their coach is alerted without the customer being asked, and the answer says that an alert has been sent. The alert is an **injury request** on the coach's Requests page with a one-line description and the assistant's answer, shown as **AI answered**. It stays open: the coach's own response turns it into **Coach answered**, with the AI answer still shown above it. At most three a day for each customer.
 - **Two triggers, so an injury is not missed.** The assistant raises the alert itself. As a backstop, Prism reads every message from a customer who has a coach, and at or above `chat.safety.injury_alert_threshold` the alert is sent even if the assistant did not send it, or no model answered. The backstop stays quiet when the coach already has an injury report from the last 24 hours, because the message is then most likely a follow-up.
 - **A possible emergency** also sends the coach an urgent notification. It does not quote the message, which may be about self-harm.
@@ -572,6 +572,19 @@ The model sees its earlier answers ("I logged your weight as 84 kg") without the
 - Conversations are included in the data export and are deleted with the account.
 - **Stop** ends an answer. What had been shown is kept and marked as stopped.
 
+### Translating an answer
+
+Under each answer, **Translate** lists the languages Sarvam supports, without the language the answer is already in. Choosing one sends the answer to **Sarvam Translate** (`sarvam-translate:v1`) and shows the translation in its place, with a button to go back to the original.
+
+- An answer longer than `translation.max_chars_per_call` is sent in pieces cut at line ends, so paragraphs and lists keep their shape.
+- A translation is kept with the message, so asking for the same language again costs nothing.
+- The answer's own language is known from the session (English unless a `#language` was chosen). The fixed replies (the emergency reply, a blocked answer) are always English.
+- 30 translations a minute for each client. Settings are under `translation` in `params.yaml`.
+
+### Attaching a medical document
+
+For a customer, the paperclip uploads a medical document and sends it with the message. See section 13. A coach cannot attach documents.
+
 ### Not connected yet
 
 The page has the buttons, but no Sarvam model is called for them:
@@ -580,18 +593,13 @@ The page has the buttons, but no Sarvam model is called for them:
 |---|---|---|---|
 | Microphone | Left of **Send** | Disabled. Hovering shows "Voice input will be added in the next phase, with Sarvam Saaras (speech to text)." | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
 | Speaker | Under each answer | Disabled. Hovering shows "Read aloud will be added in the next phase, with Sarvam Bulbul (text to speech)." | Text to speech (Bulbul) |
-| Translate | Under each answer | Hovering shows "Translation will be added in the next phase, with Sarvam Translate." Clicking opens the list of 23 languages; choosing one shows the same note | Sarvam Translate |
-| Paperclip | Left of the microphone | Disabled. Hovering says attachments come in the next phase with Sarvam Document AI, for medical documents, scan reports and injury photos (PDF, JPG or PNG) | Upload, text extraction with Sarvam Document AI, storage, and questions about the documents |
-| Upload a document | Customer profile, **Health & injuries**, under "Medical documents" | Disabled. Hovering shows "Document upload will be added in the next phase, with Sarvam Document AI. Allowed file types will be PDF, JPG and PNG." | The same upload, from the profile |
-
-Nothing is uploaded or stored yet: there is no file input and no API for it.
 
 ### Setting it up
 
 1. **Create the tables** (from `backend`, after every pull that adds a migration): `alembic upgrade head`. The chat needs `e7a9c1d3f5b6` (the `chat` schema) and `f8b0d2e4a6c7` (the answer language of a session, and the AI answer on a request). Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
 2. `AI_ENABLED=true` and `SARVAM_API_KEY` must be set (Prism uses the Sarvam key). With `AI_ENABLED=false` the chat is switched off; old conversations can still be read.
 3. Settings are under `chat` in `params.yaml`: prompt versions, temperature, answer length, history length, lookups allowed, time budget, streaming speed and the safety check.
-4. The prompts are `backend/app/ai/prompts/chat_customer_v4.md` and `chat_coach_v4.md`. A released prompt is never edited: add `_v5` and change the version in `params.yaml`. Earlier versions are kept for reference only: version 1 asked the customer before the coach was told, version 2 has no request tools, and version 3 has no diet change requests, health metrics or measurement logging.
+4. The prompts are `backend/app/ai/prompts/chat_customer_v5.md` and `chat_coach_v5.md`. A released prompt is never edited: add `_v6` and change the version in `params.yaml`. Earlier versions are kept for reference only: version 1 asked the customer before the coach was told, version 2 has no request tools, version 3 has no diet change requests, health metrics or measurement logging, and version 4 has no medical documents.
 
 ### Limits
 
@@ -612,3 +620,57 @@ Every message is one trace named `chat_turn`, tagged `chat` and with the role, i
 | `prism_safety_check` → `sarvam_prism` | The question and the answer Prism was shown, the four questions, the probability for each, which were flagged and whether the answer was allowed |
 
 `sarvam_prism` is the call to Prism itself. It did not appear before because Prism is called through Sarvam's own client, after the agent had finished, so it was outside the traced run. Prism calls made by the evaluation pipeline are traced under the same name.
+
+---
+
+## 13. Medical documents (Sarvam Document AI)
+
+A customer uploads a medical report, a scan report or a prescription: with the paperclip in the chat, or on **Profile → Health & injuries → Medical documents**. The app reads it, keeps an analysis of it as the customer's **medical history**, and uses that history when plans are drafted and when the customer asks about it in the chat. Sample files to try are in [test_documents](test_documents/README.md).
+
+### What happens to a file
+
+1. **Checked.** PDF, PNG or JPG only, told from the first bytes of the file, not from its name. At most `documents.max_file_mb` (10 MB); the size is counted as the file arrives. At most `documents.max_per_customer` (20) documents for one customer.
+2. **Read by Sarvam Document AI** (Parse): the file is submitted as a job, the job is polled, and the text comes back as Markdown. Up to 20 pages. This usually takes 5 to 10 seconds.
+3. **Identifying details are taken out of the text** by patterns (`backend/app/ai/documents/redact.py`): emails, phone and record numbers, a date of birth, the patient's and doctors' names, and the customer's own name. It is a best effort, kept narrow so that it never removes a test result.
+4. **Analysed by Sarvam's model**, and by no other provider (`documents.analysis_providers`). The call is not traced in LangSmith. The model fills in a fixed record: the kind of document, its date, a summary, each result or finding, the conditions the document states, the medicines and advice written on it, precautions for training and eating, body areas to protect, and conditions from the app's own list.
+5. **Checked in code.** Each result is marked high, low or normal from the range printed beside it, not from the model's word. If the model called a result high or low against its range, it is told so and asked once more. Body areas and conditions outside the app's lists are dropped.
+6. **Stored.** Only the analysis is stored, in the table `medical_documents`. The file and the text read from it are not kept by the app. Sarvam keeps uploaded files for 8 days (its own retention for Document AI).
+
+A file that is not a medical document, or that has no readable text, is refused and nothing is stored. A photo of an injury with no writing on it cannot be analysed: Document AI reads text.
+
+### Who sees the medical history
+
+| Who | What |
+|---|---|
+| The customer | Every document's analysis, on the profile. They can **delete** a document at any time, for example after they have recovered. It is deleted from the database, not hidden |
+| Their coach | The same analyses, on the customer's page, and a notification when a document is added or removed (without what it says) |
+| The plan writer (AI) | For the newest `documents.used_in_plans` (5) documents: the summary, the stated conditions, the doctor's advice and the precautions for that kind of plan |
+| The chat assistant | The analysis, through tools: `get_my_medical_history` and `read_medical_document` for the customer, `get_customer_medical_history` for a coach who has selected that customer |
+
+Deleting a document does not change plans already made or answers already given in a chat. A new plan is drafted without it. The medical history is in the data export and is deleted with the account.
+
+### In plans
+
+- **The model is told.** The workout and diet prompts (`workout_v2.md`, `diet_v2.md`) have a "Medical history" part, and a rule to follow its precautions.
+- **Code enforces what matters most.** A model does not always follow what it is told: in a test the knee report said "no squats or lunges" and the draft had both. So for a workout plan, the body areas a document says to protect are handled by the same code as an injury in the profile: exercises that load them are never offered to the model, and the finished plan is checked for them. Conditions a document states that are not in the customer's health details put the workout in safe mode (no high-intensity work, moderate reps).
+- **The profile is not changed.** The rules are applied to a copy of the customer made for that one plan. The coach is asked to have the customer add a stated condition to their health details, so that the calorie limits follow too.
+- **The coach is told.** The draft's safety notes say that it rests on the medical history, which areas were protected and which conditions were added. The coach reviews the draft before the customer sees it.
+
+### In the chat
+
+- A document attached to a message is uploaded and analysed first, then sent with the message. The assistant reads its analysis with a tool and answers.
+- **Follow-up questions** need no second attachment. The conversation remembers which documents were attached in it, and each earlier message that carried one is shown to the model with a line saying so.
+- The assistant explains what the document says. It does not diagnose, does not say what a result means the customer has, and does not advise on medicines or doses. Every answer still passes the Prism check.
+
+### Setting it up
+
+1. `alembic upgrade head` adds the table (`a9c1e3f5b7d8`). It also lets the app's database role delete rows of this one table.
+2. `AI_ENABLED=true` and `SARVAM_API_KEY`. No new key: Document AI and Translate use the Sarvam key.
+3. Settings are under `documents` in `params.yaml`. The prompt is `backend/app/ai/prompts/medical_report_v1.md`.
+
+### Limits to know
+
+- The analysis is made by software. It can misread a document, and it is not a diagnosis. Every page that shows it says so.
+- The app does not check that a document is about the person who uploads it.
+- With Sarvam as the only provider allowed to read documents, a document cannot be analysed while Sarvam's model is down. The customer is asked to try again.
+- Six uploads a minute for each client.

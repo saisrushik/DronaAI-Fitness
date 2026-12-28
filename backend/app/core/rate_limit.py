@@ -15,3 +15,7 @@ EXPORT_LIMIT = "5/minute"
 AI_PLAN_LIMIT = "20/minute"
 # Each chat message calls an AI provider several times.
 CHAT_LIMIT = "20/minute"
+# Each upload is read by Sarvam Document AI and then analysed, which costs credits.
+DOCUMENT_LIMIT = "6/minute"
+# One call to Sarvam Translate, or a few for a long answer.
+TRANSLATE_LIMIT = "30/minute"

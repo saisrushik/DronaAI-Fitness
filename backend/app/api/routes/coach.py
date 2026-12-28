@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.ai.config import ai_settings
+from app.ai.params import params
 from app.ai.service import ai_unavailable_reason, generate_ai_plan
 from app.api.deps import get_current_coach, get_current_user
 from app.core.rate_limit import AI_PLAN_LIMIT, LOGIN_LIMIT, limiter
@@ -23,6 +24,7 @@ from app.schemas.user import (
     PlanResponse,
     WeeklyReviewResponse,
 )
+from app.services import medical_history
 from app.services.calculator import calculate_bmi
 from app.services.coaching import end_coaching
 from app.services.guardrails import record_guardrails
@@ -198,6 +200,7 @@ async def get_customer(
         metrics=metrics_for(customer),
         plans=sorted(_kept(customer.plans), key=lambda p: p.created_at, reverse=True),
         reviews=[WeeklyReviewResponse.model_validate(r) for r in reviews.all()],
+        medical_history=await medical_history.documents_of(db, customer),
     )
 
 
@@ -298,7 +301,8 @@ async def generate_plan(
     await _check_ai_allowed(db, coach)
     # `generator` is "rules" when the AI draft could not be used and the rule-based plan
     # was saved in its place. Either way the coach reviews it before the customer sees it.
-    result = await generate_ai_plan(customer, payload.plan_type)
+    documents = await medical_history.documents_of(db, customer, params.documents.used_in_plans)
+    result = await generate_ai_plan(customer, payload.plan_type, medical_documents=documents)
     content = result.content
 
     if payload.plan_type == "workout":

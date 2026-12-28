@@ -36,6 +36,8 @@ STATEMENTS = [
     "GRANT USAGE ON SCHEMA chat TO {role}",
     "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA chat TO {role}",
     "GRANT DELETE ON TABLE chat.sessions TO {role}",
+    # A customer may delete a document from their medical history.
+    "GRANT DELETE ON TABLE medical_documents TO {role}",
 ]
 
 

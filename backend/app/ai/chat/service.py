@@ -29,7 +29,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langsmith import traceable
 
 from app.ai import prompts, service
-from app.ai.chat import alerts, safety
+from app.ai.chat import alerts, lookups, safety
 from app.ai.chat.agent import build_agent
 from app.ai.chat.languages import ENGLISH, LANGUAGES, language_name
 from app.ai.chat.scope import ChatScope
@@ -133,6 +133,32 @@ def _focus_line(scope: ChatScope) -> str:
     )
 
 
+def _documents_line(scope: ChatScope) -> str:
+    """Which of the customer's medical documents this conversation is about."""
+    if scope.role != "customer":
+        return ""
+    if not scope.documents:
+        return "No medical document has been attached in this conversation."
+    listed = ", ".join(
+        f"{document.file_name} (reference {lookups.document_reference(document)})" for document in scope.documents
+    )
+    return (
+        f"Medical documents attached in this conversation, oldest first: {listed}. When they say "
+        '"the report", "my report" or "it", they mean the newest one unless they say otherwise. '
+        "Read a document with read_medical_document before you answer about it."
+    )
+
+
+def _attachment_note(name: str, document_id: str) -> str:
+    """Added under a message that carried a document, so the model can see which one."""
+    return f"\n[Attached medical document: {name}, reference {document_id.replace('-', '')[:8]}]"
+
+
+def _as_asked(message: ChatMessage) -> str:
+    document = (message.meta or {}).get("document")
+    return message.content + _attachment_note(document["name"], document["id"]) if document else message.content
+
+
 def _language_line(code: str | None) -> str:
     name = language_name(code)
     if name == LANGUAGES[ENGLISH]:
@@ -152,12 +178,15 @@ def _conversation(scope: ChatScope, history: list[ChatMessage], question: str) -
         scope.role,
         first_name=scope.user.first_name,
         focus=_focus_line(scope),
+        documents=_documents_line(scope),
         language=_language_line(scope.language),
     )
     earlier: list[BaseMessage] = [
-        HumanMessage(content=m.content) if m.role == "user" else AIMessage(content=m.content)
+        HumanMessage(content=_as_asked(m)) if m.role == "user" else AIMessage(content=m.content)
         for m in history
     ]
+    if scope.attached is not None:
+        question += _attachment_note(scope.attached.file_name, str(scope.attached.id))
     return [SystemMessage(content=system), *earlier, HumanMessage(content=question)]
 
 
@@ -208,6 +237,7 @@ def _turn_inputs(inputs: dict) -> dict:
         "role": scope.role,
         "answer_language": language_name(scope.language),
         "selected": scope.focus.name if scope.focus else None,
+        "attached_document": scope.attached.file_name if scope.attached else None,
         "earlier_messages": len(inputs["history"]),
     }
 
@@ -302,6 +332,7 @@ async def _draft(
     meta = {
         "prompt": prompts.chat_prompt_id(scope.role),
         "language": language_name(scope.language),
+        "language_code": scope.language or ENGLISH,
         "provider": calls[-1]["provider"] if calls else "",
         "model": calls[-1]["model"] if calls else "",
         "tools": [name for run in runs for name in run.get("tools_used", [])],

@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import CoachMealEditor from "../components/CoachMealEditor";
 import HealthMetricsPanel from "../components/HealthMetricsPanel";
+import MedicalDocumentCard from "../components/MedicalDocumentCard";
 import PlanCard, { type Plan } from "../components/PlanCard";
 import PreviousPlans, { splitPlans } from "../components/PreviousPlans";
 import type { DietSession } from "../components/WeeklyDietPlan";
 import WeeklyReviewList, { type WeeklyReview } from "../components/WeeklyReviewList";
 import type { HealthMetrics } from "../context/AuthContext";
 import { api } from "../lib/api";
+import type { MedicalDocument } from "../lib/medicalDocuments";
 import { describeInjury, labelFor } from "../lib/profileOptions";
 import { formatDateTime } from "../lib/requests";
 import { formatHeight, formatLength, formatWeight, useUnitSystem } from "../lib/units";
@@ -17,6 +19,8 @@ interface CustomerDetail extends CustomerSummary {
   metrics: HealthMetrics | null;
   plans: Plan[];
   reviews: WeeklyReview[];
+  /** Analyses of the medical documents the customer uploaded, newest first. */
+  medical_history: MedicalDocument[];
 }
 
 type PlanType = "workout" | "diet";
@@ -332,6 +336,26 @@ export default function CustomerDetailPage() {
           </div>
         </div>
       </div>
+
+      <section className="card">
+        <h2 className="text-xl font-semibold">Medical history</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Analyses of medical documents the customer uploaded. Made by software; they can misread
+          a document and are not a diagnosis. They are given to the plan writer when you generate
+          a plan.
+        </p>
+        {customer.medical_history.length === 0 ? (
+          <p className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-500">
+            No medical documents uploaded.
+          </p>
+        ) : (
+          <div className="mt-4 grid items-start gap-3 lg:grid-cols-2">
+            {customer.medical_history.map((document) => (
+              <MedicalDocumentCard key={document.id} document={document} titleAs="h3" />
+            ))}
+          </div>
+        )}
+      </section>
 
       {customer.pending_requests > 0 && (
         <Link

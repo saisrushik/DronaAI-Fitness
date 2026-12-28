@@ -22,13 +22,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import joinedload
 
+from app.ai import translate as translation
 from app.ai.chat import service as chat_service
-from app.ai.chat.languages import ENGLISH, tagged_language
+from app.ai.chat.languages import ENGLISH, LANGUAGES, tagged_language
 from app.ai.chat.service import ChatAnswer, ChatUnavailable
 from app.ai.chat.scope import ChatScope
+from app.ai.config import ai_settings
 from app.ai.params import params
 from app.api.deps import get_current_user
-from app.core.rate_limit import CHAT_LIMIT, limiter
+from app.core.rate_limit import CHAT_LIMIT, TRANSLATE_LIMIT, limiter
 from app.db.models import ChatMessage, ChatSession, User
 from app.db.session import get_db, get_session_factory
 from app.schemas.chat import (
@@ -37,9 +39,11 @@ from app.schemas.chat import (
     Person,
     RenameSession,
     SendMessage,
+    TranslateMessage,
+    TranslationResponse,
 )
 from app.schemas.user import MessageResponse
-from app.services import chat_store
+from app.services import chat_store, medical_history
 from app.services.guardrails import record_guardrails
 
 logger = logging.getLogger(__name__)
@@ -72,7 +76,7 @@ def _event(name: str, data: dict) -> str:
 
 
 def _message_json(message: ChatMessage) -> dict:
-    return ChatMessageResponse.model_validate(message).model_dump(mode="json")
+    return chat_store.message_response(message).model_dump(mode="json")
 
 
 # --- Sessions ---
@@ -129,7 +133,7 @@ async def list_messages(
 ) -> list[ChatMessageResponse]:
     session = await _own_session(db, user, session_id)
     messages = await chat_store.list_messages(db, session)
-    return [ChatMessageResponse.model_validate(message) for message in messages]
+    return [chat_store.message_response(message) for message in messages]
 
 
 @router.get("/people", response_model=list[Person])
@@ -138,6 +142,45 @@ async def list_people(
 ) -> list[Person]:
     """The people the user can ask about with an @mention."""
     return await chat_store.people_for(db, user)
+
+
+# --- Translating an answer ---
+
+
+@router.post("/messages/{message_id}/translate", response_model=TranslationResponse)
+@limiter.limit(TRANSLATE_LIMIT)
+async def translate_message(
+    request: Request,
+    message_id: uuid.UUID,
+    body: TranslateMessage,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> TranslationResponse:
+    """An answer in another language, with Sarvam Translate. A translation is kept with the
+    message, so asking for the same language again costs nothing."""
+    message = await chat_store.own_message(db, user, message_id)
+    if message is None or message.role != "assistant":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found")
+    source = chat_store.language_of(message)
+    if body.language == source:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"This answer is already in {LANGUAGES[source]}."
+        )
+
+    kept: dict[str, str] = (message.meta or {}).get("translations", {})
+    if body.language not in kept:
+        translator = translation.get_translator() if ai_settings.AI_ENABLED else None
+        if translator is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Translation is switched off.")
+        try:
+            text = await translation.translate_text(translator, message.content, source, body.language)
+        except translation.TranslationError as problem:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(problem)) from problem
+        kept = {**kept, body.language: text}
+        # A new dictionary, so the change to the JSON column is seen and saved.
+        message.meta = {**(message.meta or {}), "translations": kept}
+        await db.commit()
+    return TranslationResponse(language=body.language, text=kept[body.language])
 
 
 # --- Sending a message ---
@@ -165,12 +208,21 @@ async def send_message(
         focus = typed[-1]
     language = tagged_language(body.content) or body.language
 
+    # A medical document sent with the message must be the customer's own.
+    attached = None
+    if body.document_id is not None:
+        if user.customer is not None:
+            attached = await medical_history.own_document(db, user.customer, body.document_id)
+        if attached is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "That document was not found. Upload it again.")
+
     session.focus_id = focus.id if focus else None
     session.language = None if language in (None, ENGLISH) else language
-    question = chat_store.add_message(db, session, "user", body.content)
+    meta = {"document": {"id": str(attached.id), "name": attached.file_name}} if attached else None
+    question = chat_store.add_message(db, session, "user", body.content, meta=meta)
     await db.commit()
 
-    stream = _answer_stream(request, session_factory, user.id, session.id, question, focus)
+    stream = _answer_stream(request, session_factory, user.id, session.id, question, focus, body.document_id)
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
@@ -186,6 +238,7 @@ async def _answer_stream(
     session_id: uuid.UUID,
     question: ChatMessage,
     focus: Person | None,
+    attached_id: uuid.UUID | None = None,
 ) -> AsyncIterator[str]:
     """Writes the answer, sends it piece by piece, and stores what was sent.
 
@@ -202,12 +255,15 @@ async def _answer_stream(
         earlier = [message for message in history if message.id != question.id]
 
         statuses: asyncio.Queue[str] = asyncio.Queue()
+        documents = await chat_store.documents_in_conversation(db, user, session)
         scope = ChatScope(
             db=db,
             user=user,
             focus=focus,
             people=await chat_store.people_in_conversation(db, user, session),
             language=session.language,
+            documents=documents,
+            attached=next((document for document in documents if document.id == attached_id), None),
         )
         writing = asyncio.create_task(
             chat_service.answer(scope, earlier, question.content, statuses.put_nowait, session.id)
