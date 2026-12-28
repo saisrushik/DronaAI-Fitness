@@ -605,6 +605,7 @@ Implemented as follows. The product is coach-led, so the system recommends and t
 |---|---|---|---|
 | 1.0 | 2026-09-04 | Fitness Assistant Team | Initial draft |
 | 1.1 | 2026-11-15 | Fitness Assistant Team | Workout and display preferences (4.1.7–4.1.8); implemented calorie values and coach adjustment (5.4); weekly review rules (7.5.1); Q-4 resolved; implementation status (14) |
+| 1.2 | 2026-12-28 | Fitness Assistant Team | Dropped: the open parts of FR-3.2 (rest periods; time or distance for cardio), FR-3.8, FR-3.9, edit history under FR-3.10 and FR-4.12, the open part of FR-5.2 (logging sets, reps and weights), FR-5.8, FR-5.9 and per-meal reasons in the diet view (FR-8.3). The Indian food database (section 6) is built next, then account and security. Recorded in section 14 |
 
 ---
 
@@ -616,12 +617,12 @@ As of 2026-11-15. Remaining items are tracked in [leftover_work.md](../leftover_
 |---|---|
 | 7.1 Onboarding & profile | **Done:** FR-1.1, 1.3 (access + rotating refresh tokens), 1.5 (step-by-step wizard), 1.6, 1.7, 1.8 (coach told and offered regeneration), 1.9 (JSON export), 1.10 (account deletion). Signed-in users can also change their password. **Not started:** FR-1.4 password reset. **Dropped:** FR-1.2 email verification (the app sends no email). |
 | 7.2 Calculators | **Done:** FR-2.1 to 2.12, including the dedicated My Stats page (2.11) and metric/imperial units (2.12). |
-| 7.3 Workout plans | **Partly done:** rule-based plans for all 8 goals, filtered by injury (FR-3.1, 3.3, 3.7). Every generated plan is kept (FR-3.10), but edits overwrite a plan in place. Warm-up and cool-down, rest periods, progression, exercise library and extra plan types are open. |
-| 7.4 Diet plans | **Partly done:** weekly plans matching calorie and macro targets, diet type and allergens (FR-4.1, 4.2, 4.5, 4.6, 4.10). Every generated plan is kept (FR-4.12), but meal edits overwrite it in place. Indian regional cuisine and portion units are open. |
-| 7.5 Progress & adaptation | **Done:** FR-5.1, 5.3 to 5.7. **Partly done:** FR-5.2 (planned exercises are ticked off; sets, reps and weights aren't logged). **Not started:** FR-5.8 automatic workout progression, FR-5.9 reminders. |
+| 7.3 Workout plans | **Partly done:** rule-based plans for all 8 goals, filtered by injury (FR-3.1, 3.3, 3.7). Every generated plan is kept (FR-3.10), but edits overwrite a plan in place. AI plans add a warm-up, a cool-down and progression guidance. **Dropped (2026-12-28):** rest periods and a time or distance for cardio (FR-3.2), the exercise library (FR-3.8), extra plan types (FR-3.9) and a history of edits (FR-3.10). |
+| 7.4 Diet plans | **Partly done:** weekly plans matching calorie and macro targets, diet type and allergens (FR-4.1, 4.2, 4.5, 4.6, 4.10). Every generated plan is kept (FR-4.12), but meal edits overwrite it in place. Indian regional cuisine and portion units are open and are built next. **Dropped (2026-12-28):** a history of edits (FR-4.12). |
+| 7.5 Progress & adaptation | **Done:** FR-5.1, 5.3 to 5.7. **Partly done:** FR-5.2 (planned exercises are ticked off). **Dropped (2026-12-28):** logging sets, reps and weights (FR-5.2), FR-5.8 automatic workout progression, FR-5.9 reminders. |
 | 7.6 AI chat assistant | Not started (UI shell only). |
 | 7.7 Safety | **Done:** FR-7.1, 7.2 (by body part, severity and recovery status), 7.3 (at sign-up, plan approval and on every plan), 7.4 (accepted at sign-up and again when accepting each plan), 7.5 (safe mode), 7.6, 7.7 (`guardrail_events`). Rules are in 7.7.1. |
-| 7.8 Explainability | **Done:** FR-8.1 ("How this is calculated" on every calculator result). **Partly done:** plan notes explain exclusions and adjustments, but per-exercise and per-meal rationale (FR-8.2 to 8.4) is open. |
+| 7.8 Explainability | **Done:** FR-8.1 ("How this is calculated" on every calculator result). **Partly done:** plan notes explain exclusions and adjustments, but per-exercise and per-meal rationale (FR-8.2 to 8.4) is open. **Dropped (2026-12-28):** per-meal reasons in the diet view (FR-8.3). |
 
 ---
 

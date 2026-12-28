@@ -351,7 +351,6 @@ npm run build
 
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
-- Indian food database
-- NeMo Guardrails
-- Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)
-- Indian regional cuisine support (BRD section 6)
+- Indian food database and regional cuisine support (BRD section 6)
+- Password reset by email and the other account and security work
+- NeMo Guardrails and AI-driven health alerts
