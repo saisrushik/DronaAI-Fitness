@@ -4,6 +4,8 @@ Nothing about the user is put in the prompt except their first name. The assista
 ask for what it needs, and each tool can read only what that user may see:
 
 - a customer's tools read that customer and nobody else, and take no person as an argument;
+- a customer can read their own health metrics and log a measurement they give
+  (health_tools.py);
 - a customer with a coach can also send the coach a request and follow it, and a coach can
   read, answer and decline their own customers' requests (request_tools.py);
 - a coach's customer tools take one argument, the customer, and accept only the short names
@@ -18,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.chat import alerts, lookups
+from app.ai.chat.health_tools import health_tools
 from app.ai.chat.request_tools import coach_request_tools, customer_request_tools
 from app.ai.chat.scope import ChatScope, ChatTool, make_tool
 from app.ai.graphs.workflow import Retriever
@@ -129,7 +132,7 @@ def _injury_tool(scope: ChatScope, customer: Customer) -> ChatTool:
 
 
 async def _customer_tools(scope: ChatScope, customer: Customer) -> list[ChatTool]:
-    tools = _own_data_tools(scope.db, customer)
+    tools = [*_own_data_tools(scope.db, customer), *health_tools(scope, customer)]
     if customer.coach_id is None:
         return tools
 

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import LineChart, { type ChartSeries } from "../components/LineChart";
+import MeasurementLogCard from "../components/MeasurementLogCard";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import {
@@ -64,14 +64,24 @@ export default function MonitoringPage() {
   const [error, setError] = useState("");
   const [hidden, setHidden] = useState<Set<MetricKey>>(new Set());
 
+  // Also runs after measurements are logged on this page, so it clears an earlier error.
+  const load = useCallback(
+    () =>
+      api
+        .get<Measurement[]>("/measurements")
+        .then((stored) => {
+          setEntries(stored);
+          setError("");
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : "Could not load measurements"))
+        .finally(() => setLoading(false)),
+    [],
+  );
+
   useEffect(() => {
     if (user?.role !== "customer") return;
-    api
-      .get<Measurement[]>("/measurements")
-      .then(setEntries)
-      .catch((err) => setError(err instanceof Error ? err.message : "Could not load measurements"))
-      .finally(() => setLoading(false));
-  }, [user?.role]);
+    void load();
+  }, [load, user?.role]);
 
   const series = useMemo(
     () => METRICS.map((metric) => ({ metric, series: toSeries(metric, entries, system) })),
@@ -94,18 +104,15 @@ export default function MonitoringPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold sm:text-3xl">Personal monitoring</h1>
-          <p className="mt-1 text-slate-600">
-            How your body measurements have changed over time. Hover or tap a dot to see the
-            exact value.
-          </p>
-        </div>
-        <Link to="/profile#log-measurements" className="btn-primary w-full sm:w-auto">
-          + Log measurements
-        </Link>
+      <header>
+        <h1 className="text-2xl font-bold sm:text-3xl">Personal monitoring</h1>
+        <p className="mt-1 text-slate-600">
+          Log your body measurements here and see how they have changed over time. Hover or tap a
+          dot on a chart to see the exact value.
+        </p>
       </header>
+
+      <MeasurementLogCard onLogged={load} />
 
       {error && <p className="text-sm text-red-600">{error}</p>}
 
@@ -113,12 +120,8 @@ export default function MonitoringPage() {
         <div className="card text-center">
           <h2 className="font-semibold">No measurements yet</h2>
           <p className="mt-2 text-sm text-slate-600">
-            Log your weight, height, waist, neck and hip on your profile to start seeing trends
-            here.
+            Log your weight, height, waist, neck or hip above to start seeing trends here.
           </p>
-          <Link to="/profile#log-measurements" className="btn-primary mx-auto mt-4">
-            Log measurements
-          </Link>
         </div>
       ) : (
         <>

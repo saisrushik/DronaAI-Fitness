@@ -138,7 +138,7 @@ async def test_meal_request_rejects_unknown_meal(client: AsyncClient) -> None:
     assert response.status_code == 400
 
 
-@pytest.mark.parametrize("request_type", ["workout", "injury", "query"])
+@pytest.mark.parametrize("request_type", ["workout", "diet", "injury", "query"])
 async def test_other_request_types_are_answered_by_coach(
     client: AsyncClient, request_type: str
 ) -> None:
@@ -154,8 +154,10 @@ async def test_other_request_types_are_answered_by_coach(
     empty = await client.post(f"/api/v1/requests/{request_id}/resolve", json={"note": " "})
     assert empty.status_code == 400
     declined = await client.post(f"/api/v1/requests/{request_id}/reject", json={"note": "No"})
-    assert declined.status_code == (200 if request_type == "workout" else 400)
-    if request_type == "workout":
+    # A change request can be declined; an injury or a question needs an answer.
+    can_decline = request_type in ("workout", "diet")
+    assert declined.status_code == (200 if can_decline else 400)
+    if can_decline:
         return
     resolved = await client.post(
         f"/api/v1/requests/{request_id}/resolve", json={"note": "Swap squats for leg press"}

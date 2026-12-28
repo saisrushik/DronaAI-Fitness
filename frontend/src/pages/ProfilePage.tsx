@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import AccountEditor from "../components/AccountEditor";
 import AccountPrivacyCard from "../components/AccountPrivacyCard";
-import MeasurementLogCard from "../components/MeasurementLogCard";
 import OnboardingWizard from "../components/OnboardingWizard";
 import {
   ActivitySection,
@@ -322,8 +321,6 @@ export default function ProfilePage() {
           />
         )}
       </div>
-
-      {!isCoach && !isFirstTime && <MeasurementLogCard />}
 
       {!isCoach && !isFirstTime && user.metrics && (
         <Link

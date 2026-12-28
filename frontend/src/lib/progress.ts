@@ -59,16 +59,11 @@ export function shiftDay(day: string, offset: number): string {
 export const lastDays = (count: number, today = isoDay(new Date())) =>
   Array.from({ length: count }, (_, i) => shiftDay(today, i - count + 1));
 
-/** Weekday name -> date ("YYYY-MM-DD") for the Monday-to-Sunday week containing today. */
-export function currentWeek(today = isoDay(new Date())): Record<string, string> {
-  const offsetFromMonday = (fromIsoDay(today).getDay() + 6) % 7;
-  const monday = shiftDay(today, -offsetFromMonday);
-  const week: Record<string, string> = {};
-  for (let i = 0; i < 7; i += 1) {
-    const day = shiftDay(monday, i);
-    week[weekdayOf(day)] = day;
-  }
-  return week;
+/** The logs with one day's log added or replaced, still in date order. */
+export function withLog(logs: ProgressLog[], log: ProgressLog): ProgressLog[] {
+  return [...logs.filter((other) => other.log_date !== log.log_date), log].sort((a, b) =>
+    a.log_date.localeCompare(b.log_date),
+  );
 }
 
 /** Done when every planned exercise is ticked; partial when only some work was logged. */

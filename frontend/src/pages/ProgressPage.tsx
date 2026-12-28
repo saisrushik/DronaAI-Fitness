@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Link } from "react-router-dom";
 import LineChart from "../components/LineChart";
 import type { Plan, WorkoutContent } from "../components/PlanCard";
+import PlannedExercises from "../components/PlannedExercises";
 import { MeasureInput } from "../components/UnitInputs";
 import type { WeeklyDietContent } from "../components/WeeklyDietPlan";
 import WeeklyReviewList, { type WeeklyReview } from "../components/WeeklyReviewList";
 import { useAuth, type User } from "../context/AuthContext";
+import { useExerciseTicks } from "../hooks/useExerciseTicks";
 import { api } from "../lib/api";
 import type { Measurement } from "../lib/measurements";
 import { toDisplay, unitLabel, useUnitSystem } from "../lib/units";
@@ -17,6 +19,7 @@ import {
   lastDays,
   mealSessionsFor,
   shiftDay,
+  withLog,
   workoutDayFor,
   workoutStatus,
   type ActivityType,
@@ -111,11 +114,14 @@ export default function ProgressPage() {
   const [workoutPlan, setWorkoutPlan] = useState<WorkoutContent | null>(null);
   const [dietPlan, setDietPlan] = useState<WeeklyDietContent | null>(null);
   const [loading, setLoading] = useState(true);
+  // Counts the full loads: the first one, and one after each Save.
+  const [loads, setLoads] = useState(0);
   const [day, setDay] = useState(today);
   const [form, setForm] = useState<CheckIn | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const ticks = useExerciseTicks((log) => setLogs((current) => withLog(current, log)));
 
   const load = useCallback(
     () =>
@@ -133,6 +139,7 @@ export default function ProgressPage() {
           plans.find((p) => p.plan_type === type && p.approved_at && p.content)?.content ?? null;
         setWorkoutPlan(latest("workout") as WorkoutContent | null);
         setDietPlan(latest("diet") as WeeklyDietContent | null);
+        setLoads((count) => count + 1);
       }),
     [],
   );
@@ -146,10 +153,13 @@ export default function ProgressPage() {
 
   const byDay = useMemo(() => new Map(logs.map((log) => [log.log_date, log])), [logs]);
 
+  // Fills the form from the stored check-in when another day is chosen and after a full load.
+  // Ticking an exercise also changes `logs`, but it must not refill the form: that would wipe
+  // what the customer has typed and not saved yet. So this does not run when `logs` changes.
   useEffect(() => {
     if (loading) return;
     setForm(buildCheckIn(day, byDay.get(day), dietPlan));
-  }, [day, loading, byDay, dietPlan]);
+  }, [day, loading, loads]);
 
   useEffect(() => {
     setStatus("");
@@ -198,6 +208,8 @@ export default function ProgressPage() {
     setError("");
     setStatus("");
     try {
+      // Lets ticks still on their way finish first, so the reload below shows them.
+      await ticks.settled();
       await api.put(`/progress/${day}`, {
         activities: form.activities
           .filter((a) => a.amount.trim())
@@ -362,41 +374,14 @@ export default function ProgressPage() {
           </div>
 
           {plannedDay && (
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium text-slate-700">
-                  From your plan · {doneOnPlan.size}/{plannedDay.exercises.length} done
-                </p>
-                <Link to="/workout-plan" className="btn-soft btn-sm">
-                  Tick off on workout plan
-                </Link>
-              </div>
-              <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
-                {plannedDay.exercises.map((exercise) => {
-                  const done = doneOnPlan.has(exercise.name);
-                  return (
-                    <li key={exercise.name} className="flex items-center gap-2 text-sm">
-                      <span
-                        className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border-2 ${
-                          done ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-300 bg-white"
-                        }`}
-                        aria-hidden
-                      >
-                        {done && (
-                          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={3}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 12.5l4.5 4.5L19 7.5" />
-                          </svg>
-                        )}
-                      </span>
-                      <span className={done ? "text-slate-800" : "text-slate-500"}>
-                        {exercise.name}
-                        <span className="sr-only">{done ? " (done)" : " (not done)"}</span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+            <PlannedExercises
+              exercises={plannedDay.exercises}
+              done={doneOnPlan}
+              isSaving={(name) => ticks.isSaving(day, name)}
+              disabled={saving}
+              error={ticks.errorFor(day)}
+              onToggle={(name, done) => ticks.toggle(day, name, done)}
+            />
           )}
 
           <div className="space-y-2">

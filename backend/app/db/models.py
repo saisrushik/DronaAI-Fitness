@@ -231,7 +231,7 @@ class CustomerRequest(Base):
         ForeignKey("workout_diet_plans.id", ondelete="CASCADE"), index=True
     )
 
-    request_type: Mapped[str] = mapped_column(String(10), nullable=False)  # meal|workout|injury|query
+    request_type: Mapped[str] = mapped_column(String(10), nullable=False)  # meal|workout|diet|injury|query
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")
     description: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     # Meal requests: [{"day", "session", "items": ["food name", ...]}]

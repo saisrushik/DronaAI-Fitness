@@ -124,10 +124,10 @@ plans:
 
 # Chat assistant.
 chat:
-  # Released prompts are never edited. Add chat_customer_v4.md and change the version here.
+  # Released prompts are never edited. Add chat_customer_v5.md and change the version here.
   prompt_versions:
-    customer: v3
-    coach: v3
+    customer: v4
+    coach: v4
 
   # A little more varied than plan drafts, which use llm.temperature.
   temperature: 0.4

@@ -12,6 +12,7 @@ import {
   formatDateTime,
   formatTime,
   hasAiAnswer,
+  isChangeRequest,
   statusBadge,
   type CustomerRequest,
   type RequestType,
@@ -22,6 +23,7 @@ type CreatableType = Exclude<RequestType, "meal">;
 
 const CREATABLE: { value: CreatableType; label: string; hint: string }[] = [
   { value: "workout", label: "Workout change", hint: "e.g. Swap barbell squats for something knee-friendly" },
+  { value: "diet", label: "Diet change", hint: "e.g. More protein at breakfast, less rice in the evening" },
   { value: "injury", label: "Injury", hint: "e.g. Pain in my left knee during lunges since Monday" },
   { value: "query", label: "Query", hint: "e.g. How much water should I drink on training days?" },
 ];
@@ -93,7 +95,7 @@ function NewRequestForm({ onCreated, onCancel }: { onCreated: (id: string) => vo
       <h2 className="text-lg font-semibold">New request</h2>
       <div>
         <span className="label">Request type</span>
-        <div className="grid gap-2 sm:grid-cols-3">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {CREATABLE.map((option) => (
             <button
               key={option.value}
@@ -110,7 +112,7 @@ function NewRequestForm({ onCreated, onCancel }: { onCreated: (id: string) => vo
           ))}
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-          <p className="text-xs text-slate-600">Want different meals? Raise a meal request from your diet plan.</p>
+          <p className="text-xs text-slate-600">Want to swap one meal? Raise a meal request from your diet plan.</p>
           <Link to="/diet-plan" className="btn-soft btn-sm">
             Open diet plan
           </Link>
@@ -162,7 +164,7 @@ function RespondForm({ request, onDone }: { request: CustomerRequest; onDone: ()
     }
   };
 
-  const canDecline = request.request_type === "workout";
+  const canDecline = isChangeRequest(request.request_type);
   const canSend = busy === null && note.trim() !== "";
 
   return (
@@ -420,7 +422,7 @@ export default function RequestsPage() {
           <h1 className="text-2xl font-bold sm:text-3xl">Requests</h1>
           <p className="mt-1 text-slate-600">
             {isCoach
-              ? "Meal changes, workout changes, injuries and questions from your customers."
+              ? "Meal, diet and workout changes, injuries and questions from your customers."
               : "Everything you've asked your coach, and their responses."}
             {pendingCount > 0 && (
               <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">

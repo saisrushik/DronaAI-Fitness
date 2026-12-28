@@ -2,7 +2,8 @@
 
 Allowlist, like `app.ai.context`: a value reaches an AI provider only if it is written out
 here. No email, phone, date of birth, share code, IDs or free-text notes. Body measurements
-are sent as derived values (BMI, weight change), never as the measurements themselves.
+are sent as derived values (the health metrics, weight change), never as the measurements
+themselves.
 """
 
 import json
@@ -52,6 +53,53 @@ def profile_text(customer: Customer) -> str:
         }
     else:
         facts["daily_targets"] = "not available: the profile is incomplete"
+    return json.dumps(facts, indent=1)
+
+
+def health_metrics_text(customer: Customer) -> str:
+    """The results of the app's calculators, as on the My Stats page. The measurements they
+    were worked out from are left out."""
+    metrics = metrics_for(customer)
+    if metrics is None:
+        return (
+            "The health metrics are not available: the profile is not complete. They need "
+            "height, weight, date of birth and gender, entered on the Profile page."
+        )
+    bmi, calories, body_fat = metrics["bmi"], metrics["calorie_breakdown"], metrics["body_fat"]
+    scale = bmi["primary"]
+    low, high = metrics["healthy_weight"][scale]
+    facts = {
+        "bmi": {
+            "value": bmi["value"],
+            "category": bmi[scale],
+            "scale": "Asian cut-offs" if scale == "asian" else "WHO cut-offs",
+        },
+        "bmr_kcal_a_day": metrics["bmr"],
+        "maintenance_calories_tdee": metrics["tdee"],
+        "daily_calorie_target": {
+            "target": calories["target"],
+            "change_for_the_goal": calories["goal_delta"],
+            "coach_adjustment": calories["coach_adjustment"],
+            "safety_floor": calories["floor"],
+            "expected_weekly_weight_change_kg": calories["expected_weekly_change_kg"],
+        },
+        "daily_macros": metrics["macros"],
+        "body_fat": (
+            {"percent": body_fat["value"], "category": body_fat["category"]}
+            if body_fat
+            else "not available: needs waist and neck measurements (and hip for women)"
+        ),
+        "lean_body_mass_kg": metrics["lean_body_mass"],
+        "ideal_weight_kg": metrics["ideal_weight"],
+        "healthy_weight_range_kg": f"{low} to {high}",
+        "heart_rate": {
+            "max_bpm": metrics["heart_rate"]["max"],
+            "zones_bpm": {
+                zone["name"]: f"{zone['low']} to {zone['high']}" for zone in metrics["heart_rate"]["zones"]
+            },
+        },
+        "safety_notes": [event["detail"] for event in metrics["safety"]],
+    }
     return json.dumps(facts, indent=1)
 
 

@@ -1,6 +1,6 @@
 import type { DietItem } from "../components/WeeklyDietPlan";
 
-export type RequestType = "meal" | "workout" | "injury" | "query";
+export type RequestType = "meal" | "diet" | "workout" | "injury" | "query";
 export type RequestStatus = "pending" | "approved" | "rejected" | "resolved";
 
 export interface RequestedMeal {
@@ -33,10 +33,14 @@ export interface CustomerRequest {
 
 export const REQUEST_TYPE_LABELS: Record<RequestType, string> = {
   meal: "Meal",
+  diet: "Diet",
   workout: "Workout",
   injury: "Injury",
   query: "Query",
 };
+
+/** A change to a plan asked for in words. The coach can answer it or decline it. */
+export const isChangeRequest = (type: RequestType) => type === "workout" || type === "diet";
 
 const STATUS_LABELS: Record<RequestStatus, string> = {
   pending: "Pending",
@@ -68,6 +72,7 @@ export function statusBadge(request: Pick<CustomerRequest, "status" | "ai_answer
 
 export const TYPE_STYLES: Record<RequestType, string> = {
   meal: "bg-emerald-50 text-emerald-700",
+  diet: "bg-lime-50 text-lime-700",
   workout: "bg-indigo-50 text-indigo-700",
   injury: "bg-rose-50 text-rose-700",
   query: "bg-sky-50 text-sky-700",

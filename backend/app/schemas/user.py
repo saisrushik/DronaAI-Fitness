@@ -460,7 +460,7 @@ class LinkCustomerRequest(BaseModel):
 
 
 # --- Customer requests ---
-RequestType = Literal["meal", "workout", "injury", "query"]
+RequestType = Literal["meal", "workout", "diet", "injury", "query"]
 RequestStatus = Literal["pending", "approved", "rejected", "resolved"]
 FoodName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 MAX_ITEMS_PER_MEAL = 12
@@ -494,9 +494,10 @@ class MealRequestCreate(BaseModel):
 
 
 class CustomerRequestCreate(BaseModel):
-    """Workout changes, injuries and questions. Meal requests come from the diet plan page."""
+    """Workout changes, diet changes, injuries and questions. A swap of foods in one meal is
+    a meal request, made from the diet plan page."""
 
-    request_type: Literal["workout", "injury", "query"]
+    request_type: Literal["workout", "diet", "injury", "query"]
     description: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=5, max_length=1000)
     ]

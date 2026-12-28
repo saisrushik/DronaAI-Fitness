@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import EditableDietPlan from "./EditableDietPlan";
-import PlanCard, { type Plan, type WorkoutTracking } from "./PlanCard";
+import PlanCard, { type Plan } from "./PlanCard";
 import PreviousPlans from "./PreviousPlans";
 import { MEDICAL_DISCLAIMER } from "../config/brand";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
-import { currentWeek, isoDay, type ProgressLog } from "../lib/progress";
 import type { CustomerRequest } from "../lib/requests";
 
 interface Props {
@@ -45,21 +45,16 @@ export default function MyPlanView({ planType, title, subtitle }: Props) {
   const { user } = useAuth();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [requests, setRequests] = useState<CustomerRequest[]>([]);
-  const [logs, setLogs] = useState<Record<string, ProgressLog>>({});
-  const [saving, setSaving] = useState<string | null>(null);
-  const [trackError, setTrackError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const load = () =>
     Promise.all([
       api.get<Plan[]>("/plans/mine"),
       planType === "diet" ? api.get<CustomerRequest[]>("/requests") : Promise.resolve([]),
-      planType === "workout" ? api.get<ProgressLog[]>("/progress?days=8") : Promise.resolve([]),
     ])
-      .then(([allPlans, myRequests, progress]) => {
+      .then(([allPlans, myRequests]) => {
         setPlans(allPlans.filter((p) => p.plan_type === planType));
         setRequests(myRequests);
-        setLogs(Object.fromEntries(progress.map((log) => [log.log_date, log])));
       })
       .finally(() => setLoading(false));
 
@@ -77,27 +72,6 @@ export default function MyPlanView({ planType, title, subtitle }: Props) {
   const pending = plans.filter((p) => !p.approved_at);
   const approved = plans.filter((p) => p.approved_at);
 
-  const today = isoDay(new Date());
-  const tracking: WorkoutTracking = {
-    dates: currentWeek(today),
-    today,
-    isDone: (date, name) =>
-      !!logs[date]?.workout?.exercises.some((e) => e.name === name && e.done),
-    saving,
-    onToggle: async (date, name, done) => {
-      setTrackError("");
-      setSaving(`${date}|${name}`);
-      try {
-        const log = await api.post<ProgressLog>(`/progress/${date}/exercises`, { name, done });
-        setLogs((prev) => ({ ...prev, [date]: log }));
-      } catch (err) {
-        setTrackError(err instanceof Error ? err.message : "Could not update your progress");
-      } finally {
-        setSaving(null);
-      }
-    },
-  };
-
   const renderPlan = (plan: Plan) =>
     planType === "diet" ? (
       <EditableDietPlan
@@ -108,18 +82,17 @@ export default function MyPlanView({ planType, title, subtitle }: Props) {
         onChanged={load}
       />
     ) : (
-      // Ticks count against the newest accepted plan, so only that one is tickable.
-      <PlanCard
-        key={plan.id}
-        plan={plan}
-        workoutTracking={plan.id === approved[0].id ? tracking : undefined}
-      >
+      <PlanCard key={plan.id} plan={plan}>
+        {/* Workouts are tracked against the newest accepted plan, so only that one says where. */}
         {plan.id === approved[0].id && (
-          <p className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-            Tick off exercises as you finish them this week — they show up in your progress
-            tracking automatically.
-            {trackError && <span className="mt-1 block text-red-600">{trackError}</span>}
-          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+            <p className="text-sm text-slate-600">
+              Track your workouts each day in Progress tracking, under Daily check-in.
+            </p>
+            <Link to="/progress" className="btn-soft btn-sm">
+              Open Progress tracking
+            </Link>
+          </div>
         )}
       </PlanCard>
     );

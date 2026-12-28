@@ -42,13 +42,13 @@ Design docs: [High-Level Design](docs/HIGH_LEVEL_DESIGN.md) · [Business Require
 - Choosing a medical condition shows a medical disclaimer and adds a doctor's-check note to every plan.
 - `full_name` is derived from first + last name; **age is derived from date of birth**, so it never goes stale.
 - After onboarding, everything can be edited on the profile page. If the customer has a coach, the coach is told about the change (FR-1.8).
-- Read-only view of the plans their coach created for them; they can ask for meal swaps, workout changes, report injuries or ask questions through **Requests**.
+- Read-only view of the plans their coach created for them; they can ask for meal swaps, workout changes, diet changes, report injuries or ask questions through **Requests**. The workout plan page shows the plan only; exercises are ticked off in the daily check-in.
 - **My Stats** (FR-2.11): all 10 calculators on one page, current measurements, and a breakdown of the daily calorie target. Every result has a **"How this is calculated"** panel showing the formula with the customer's own numbers (FR-8.1).
 - **Metric or imperial** (FR-2.12): a per-account setting. Weight in kg or lb, height in cm or feet and inches, circumferences in cm or inches, for both entry and display. Data is always stored in metric.
 
 ### Progress tracking & weekly reviews
 - **Daily check-in**: tick off planned exercises, log other activity, mark each meal as followed / something else / skipped, and record mood, energy, soreness, sleep and weight.
-- Dashboard with streak, workout and meal adherence, sleep, and weight and wellness charts. Body measurements have their own trends page.
+- Dashboard with streak, workout and meal adherence, sleep, and weight and wellness charts. Body measurements are logged on the **Monitoring** page, which also shows their trends and history.
 - **Weekly review** (FR-5.6), created automatically after each week with at least 3 logged days:
   - Summarises adherence, wellness and the weekly weight trend against the rate the goal expects.
   - Suggests a calorie change (FR-5.7) when weight is off track: ±50–200 kcal per review, ±500 kcal in total.
@@ -125,7 +125,8 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 - **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
 - **Streaming:** the checked answer is streamed to the page, which shows what the assistant is doing while it works. An answer can be stopped.
 - **Sessions:** conversations are kept in a separate `chat` database schema. Each user sees their own sessions, can switch between them, rename and delete them. A new question is sent with the earlier messages of the same session.
-- **Requests from the chat:** a customer can ask the assistant to send their coach a question, a workout change or a meal change, and to say what became of earlier requests. A coach can list their customers' requests and have the assistant send their answer or decline one. Answers are always named: **AI answer** (the assistant's) and **Coach answer** (the coach's).
+- **Health metrics and measurements:** a customer can ask for their health metrics (BMI, calorie and macro targets, body fat and the other calculators) and can have a measurement logged ("log my weight, 84 kg"). Units are converted in code, and a number far from the last one is read back before it is saved.
+- **Requests from the chat:** a customer can ask the assistant to send their coach a question, a workout change, a diet change or a meal change, and to say what became of earlier requests. A coach can list their customers' requests and have the assistant send their answer or decline one. Answers are always named: **AI answer** (the assistant's) and **Coach answer** (the coach's).
 - **Injury alerts:** when a customer says they are hurt, their coach is alerted without being asked. The alert is an injury request on the coach's Requests page, shown as **AI answered** with the assistant's answer, and stays open for the coach's own response. Prism reads each message as a backstop, so the alert does not depend on the model alone.
 - **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
 - **Not connected yet:** the microphone (Sarvam Saaras), read-aloud (Sarvam Bulbul), translate (Sarvam Translate) and attachment (Sarvam Document AI) buttons are in place and say so when hovered, but no Sarvam model is called for them. The customer profile has the same placeholder for uploading medical documents.
@@ -196,7 +197,7 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 | `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
-| `customer_requests` | request_type (meal/workout/injury/query), status, description, requested/approved meals (JSONB), coach_note (the coach answer), ai_answer (the chat assistant's answer) |
+| `customer_requests` | request_type (meal/workout/diet/injury/query), status, description, requested/approved meals (JSONB), coach_note (the coach answer), ai_answer (the chat assistant's answer) |
 | `notifications` | message, kind (general/health/health_urgent), read_at, optional `request_id` and `customer_id` |
 | `guardrail_events` | Safety audit log: source, rule, action (blocked/adjusted/warned), detail, `customer_id`, optional `plan_id` |
 | `weekly_reviews` | period_start/end, stats (JSONB), summary, recommended_adjustment, status (open/applied/dismissed/superseded/none) |

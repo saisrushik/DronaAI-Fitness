@@ -18,12 +18,14 @@ MAX_NOTICE = 600  # notifications.message holds this many characters
 LABELS = {
     "meal": "meal request",
     "workout": "workout change request",
+    "diet": "diet change request",
     "injury": "injury report",
     "query": "question",
 }
 CREATED = {
     "meal": "sent a meal request",
     "workout": "requested a workout change",
+    "diet": "requested a diet change",
     "injury": "reported an injury",
     "query": "asked a question",
 }
@@ -54,7 +56,7 @@ def require_coach(customer: Customer) -> uuid.UUID:
 
 
 def plain_request(customer: Customer, request_type: str, description: str) -> CustomerRequest:
-    """A workout change, an injury report or a question."""
+    """A workout change, a diet change, an injury report or a question."""
     return CustomerRequest(
         customer_id=customer.id,
         coach_id=require_coach(customer),
@@ -209,7 +211,8 @@ def close_request(
 
 
 def answer_request(db: AsyncSession, request: CustomerRequest, coach_user: User, note: str) -> None:
-    """The coach's own answer to a workout change, an injury report or a question."""
+    """The coach's own answer to a workout change, a diet change, an injury report or a
+    question."""
     if request.request_type == "meal":
         raise RequestError("Meal requests need nutrition values to be approved")
     if not note.strip():

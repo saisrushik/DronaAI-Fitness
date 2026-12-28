@@ -7,7 +7,9 @@ message reports an injury: by the agent (the `report_injury` tool), and as a bac
 Prism's own reading of the message.
 
 Some tools change something in the app (a request sent to the coach, a coach's answer sent
-to a customer). `_finish` deals with what follows from them once the answer is known.
+to a customer, a measurement logged). `_finish` deals with what follows from them once the
+answer is known. An answer that says something was logged or sent when no tool did it is
+sent back to the model once (`_draft`), and corrected in words if it still says so.
 
 The answer is returned whole. The API sends it to the browser in pieces only after it has
 passed the check, so nothing unchecked is ever shown.
@@ -46,6 +48,20 @@ _COACH_ALERTED = "Your coach has been alerted."
 # **bold**, *italic* and # headings. A lone asterisk, as in "3 * 12", is left alone.
 _EMPHASIS = re.compile(r"(?<![\w*])\*{1,2}([^*\n]+?)\*{1,2}(?![\w*])")
 _HEADING = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+# "I logged", "I've sent", "I have recorded": the assistant saying that it changed something.
+# English only; in other languages the prompt's own rule is what holds.
+_CLAIMS_A_CHANGE = re.compile(
+    r"\bI(?:'ve|\u2019ve| have)?(?: just| now| already)? "
+    r"(?:logged|recorded|saved|sent|forwarded|passed on|declined)\b",
+    re.IGNORECASE,
+)
+_NOT_DONE = (
+    "Check your last answer. It says that something was logged, recorded, sent or declined, "
+    "but no tool that does this was called for this message, so nothing was done. If the "
+    "user asked for it in this message, call the tool now with what they gave. If not, "
+    "answer again without saying that it was done."
+)
+_NOTHING_CHANGED = "(Nothing new was recorded or sent with this message.)"
 
 
 class ChatUnavailable(RuntimeError):
@@ -269,19 +285,41 @@ async def _draft(
     state = await agent.ainvoke(
         {"messages": _conversation(scope, history, question)}, config={"run_name": "agent"}
     )
-    last = state["messages"][-1]
-    text = "" if getattr(last, "tool_calls", None) else _plain(text_of(last))
-    calls = state.get("gateway_calls", [])
+    runs = [state]
+    if _claims_what_was_not_done(scope, _answer_of(state)):
+        # The model has seen its earlier answers say "I logged ..." without the tool calls
+        # behind them, and can copy the words without doing the work. It gets one more go.
+        notify("Checking what was done")
+        again = [*state["messages"], HumanMessage(content=_NOT_DONE)]
+        try:
+            runs.append(await agent.ainvoke({"messages": again}, config={"run_name": "agent_recheck"}))
+        except AllProvidersFailed:
+            pass  # out of time or providers: the first answer is kept, with the note below
+    text = _answer_of(runs[-1]) or _answer_of(state)
+    if _claims_what_was_not_done(scope, text):
+        text = f"{text}\n\n{_NOTHING_CHANGED}"
+    calls = [call for run in runs for call in run.get("gateway_calls", [])]
     meta = {
         "prompt": prompts.chat_prompt_id(scope.role),
         "language": language_name(scope.language),
         "provider": calls[-1]["provider"] if calls else "",
         "model": calls[-1]["model"] if calls else "",
-        "tools": state.get("tools_used", []),
+        "tools": [name for run in runs for name in run.get("tools_used", [])],
         "input_tokens": sum(call["input_tokens"] for call in calls),
         "output_tokens": sum(call["output_tokens"] for call in calls),
     }
     return text, meta
+
+
+def _answer_of(state: dict) -> str:
+    """The agent's answer. Empty when it was still asking for tools as its lookups ran out."""
+    last = state["messages"][-1]
+    return "" if getattr(last, "tool_calls", None) else _plain(text_of(last))
+
+
+def _claims_what_was_not_done(scope: ChatScope, text: str) -> bool:
+    """The answer says it logged or sent something, but no tool changed anything."""
+    return not scope.changes and not scope.alerts and bool(_CLAIMS_A_CHANGE.search(text))
 
 
 async def _backstop_alert(scope: ChatScope, question: str, injury_check: asyncio.Future | None) -> None:

@@ -39,7 +39,7 @@ const navEntries: NavEntry[] = [
     items: [
       { to: "/stats", label: "My Stats", description: "BMI, calories, macros and all calculators" },
       { to: "/progress", label: "Progress Tracking", description: "Daily check-ins and weekly reviews" },
-      { to: "/monitoring", label: "Monitoring", description: "Body measurement trends" },
+      { to: "/monitoring", label: "Monitoring", description: "Log body measurements and see trends" },
     ],
   },
   { to: "/my-coach", label: "My Coach", role: "customer" },

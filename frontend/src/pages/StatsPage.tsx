@@ -88,7 +88,7 @@ export default function StatsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-semibold">Current measurements</h2>
                 <div className="flex gap-2">
-                  <Link to="/profile#log-measurements" className="btn-soft btn-sm">
+                  <Link to="/monitoring" className="btn-soft btn-sm">
                     Log measurements
                   </Link>
                   <Link to="/monitoring" className="btn-secondary btn-sm">

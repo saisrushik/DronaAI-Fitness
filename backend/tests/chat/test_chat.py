@@ -153,6 +153,7 @@ async def test_nothing_personal_but_the_first_name_is_sent_and_tools_cannot_name
         assert private not in everything
     assert assistant.chat.tools == [
         "get_my_profile", "get_my_workout_plan", "get_my_diet_plan", "get_my_progress",
+        "get_my_health_metrics", "log_measurements",
         "get_my_coach", "report_injury", "list_my_requests", "send_request", "request_meal_change",
         "search_handbook",
     ]
@@ -388,6 +389,46 @@ async def test_a_customer_sends_requests_from_the_chat_and_follows_them(
     assert "Test Customer" not in listed  # their own list does not need their name
 
 
+async def test_a_diet_change_request_is_sent_from_the_chat_and_followed_by_both_sides(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await _customer_with_accepted_plan(client)
+    session_id = await _new_session(client)
+    assistant.chat.script = [
+        _wants("send_request", kind="diet_change", description="More protein at breakfast please"),
+        AIMessage(content="Sent to your coach."),
+    ]
+    await _ask(client, session_id, "Tell my coach I want more protein at breakfast")
+    assert "The diet change request was sent to the coach" in _tool_said(assistant.chat)
+    request = (await _own_requests(client))["diet"]
+    assert (request["status"], request["ai_answer"]) == ("pending", None)  # the coach decides this one
+    reference = request["id"][:8]
+
+    # The coach sees it among the open requests and answers it from the chat.
+    await _as(client, COACH["email"])
+    assert "Test Customer requested a diet change" in [
+        n["message"] for n in (await client.get("/api/v1/notifications")).json()["items"]
+    ]
+    theirs = await _new_session(client)
+    assistant.chat.script = [_wants("list_requests"), AIMessage(content="One is waiting.")]
+    await _ask(client, theirs, "Any open requests?")
+    assert f"Request {reference}: diet change request from Test Customer" in _tool_said(assistant.chat)
+    assistant.chat.script = [
+        _wants("answer_request", reference=reference, answer="Agreed. I will add eggs."),
+        AIMessage(content="Sent."),
+    ]
+    await _ask(client, theirs, "Answer it: Agreed. I will add eggs.")
+
+    # The customer follows it in the chat, and it is on the Requests page for both.
+    await _as(client, CUSTOMER["email"])
+    assistant.chat.script = [_wants("list_my_requests"), AIMessage(content="Your coach agreed.")]
+    await _ask(client, session_id, "Did my coach answer my diet request?")
+    listed = _tool_said(assistant.chat)
+    assert f"Request {reference}: diet change request, raised" in listed and "answered by the coach." in listed
+    assert "  Coach answer: Agreed. I will add eggs." in listed
+    assert (await _own_requests(client))["diet"]["status"] == "resolved"
+
+
 async def test_what_was_sent_is_still_said_when_the_answer_is_not_shown(
     client: AsyncClient, assistant: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,6 +533,98 @@ async def test_a_coach_follows_answers_and_declines_requests_from_the_chat(
     await _ask(client, await _new_session(client), "What did my coach say about rest?")
     assert "  Coach answer: Two minutes on heavy sets." in _tool_said(assistant.chat)
     assert "declined by the coach." in _tool_said(assistant.chat) and "AI answer" not in _tool_said(assistant.chat)
+
+
+# --- Health metrics and measurements ---
+
+
+async def test_a_customer_reads_health_metrics_and_logs_measurements_in_the_chat(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await register(client, CUSTOMER)
+    await login(client, CUSTOMER["email"])
+    me = (await client.put("/api/v1/auth/me/customer-profile", json=CUSTOMER_PROFILE)).json()
+    session_id = await _new_session(client)
+
+    async def log(reply: str = "Done.", **values: object) -> str:
+        assistant.chat.script = [_wants("log_measurements", **values), AIMessage(content=reply)]
+        await _ask(client, session_id, "Log my measurements")
+        return _tool_said(assistant.chat)
+
+    async def latest() -> dict:
+        return (await client.get("/api/v1/measurements")).json()[-1]
+
+    # The metrics are the ones on the My Stats page. The stored measurements are not sent.
+    assistant.chat.script = [_wants("get_my_health_metrics"), AIMessage(content="Your BMI is 26.2.")]
+    await _ask(client, session_id, "What is my BMI and my calorie target?")
+    metrics = json.loads(_tool_said(assistant.chat))
+    assert metrics["bmi"]["value"] == me["metrics"]["bmi"]["value"] == 26.2
+    assert metrics["daily_calorie_target"]["target"] == me["metrics"]["target_calories"]
+    assert metrics["daily_macros"] == me["metrics"]["macros"] and metrics["body_fat"]["percent"]
+    assert "inputs" not in metrics and '"weight_kg"' not in _tool_said(assistant.chat)
+
+    # Pounds and inches are converted in code, not by the model. Only what was given is logged.
+    said = await log(weight=180, weight_unit="lb", waist=35, length_unit="in")
+    assert said.startswith("Logged: weight 81.6 kg, waist 88.9 cm.")
+    entry = await latest()
+    assert (entry["weight_kg"], entry["waist_cm"], entry["height_cm"]) == (81.6, 88.9, None)
+    after = (await client.get("/api/v1/auth/me")).json()
+    assert after["customer"]["weight_kg"] == 81.6 and after["metrics"]["bmi"]["value"] == 25.2
+
+    # A number far from the last one is read back first, and saved only once confirmed.
+    said = await log(weight=58)
+    assert said.startswith("Nothing was logged yet. The weight given (weight 58 kg) is a long way")
+    assert (await latest())["weight_kg"] == 81.6
+    assert (await log(weight=58, confirmed=True)).startswith("Logged: weight 58 kg.")
+    assert (await latest())["weight_kg"] == 58
+
+    # A value outside what the app accepts is refused, and so is an empty call.
+    assert "weight: Input should be less than or equal to 250" in await log(weight=500, confirmed=True)
+    assert "Enter at least one measurement" in await log()
+    assert (await latest())["weight_kg"] == 58
+
+    # One log entry for one message, even if the model asks twice.
+    before = len((await client.get("/api/v1/measurements")).json())
+    twice = [_wants("log_measurements", weight=58.5), _wants("log_measurements", weight=58.5)]
+    assistant.chat.script = [*twice, AIMessage(content="Logged 58.5 kg.")]
+    await _ask(client, session_id, "Log 58.5 kg")
+    assert _tool_said(assistant.chat).startswith("Measurements were already logged")
+    assert len((await client.get("/api/v1/measurements")).json()) == before + 1
+
+
+async def test_an_answer_that_claims_a_change_no_tool_made_is_sent_back_once(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await register(client, CUSTOMER)
+    await login(client, CUSTOMER["email"])
+    await client.put("/api/v1/auth/me/customer-profile", json=CUSTOMER_PROFILE)
+    session_id = await _new_session(client)
+
+    async def weight() -> float:
+        return (await client.get("/api/v1/auth/me")).json()["customer"]["weight_kg"]
+
+    # The model says it logged the weight without calling the tool. Told so, it calls it.
+    assistant.chat.script = [
+        AIMessage(content="I logged your weight as 84 kg."),
+        _wants("log_measurements", weight=84),
+        AIMessage(content="Your weight is logged as 84 kg."),
+    ]
+    events = await _ask(client, session_id, "I am 84 kg today, log it")
+    assert _answer(events) == "Your weight is logged as 84 kg." and await weight() == 84
+    assert "Checking what was done" in [d["text"] for n, d in events if n == "status"]
+    assert "no tool that does this was called" in _sent_to_model(assistant.chat, 1)[-1]
+
+    # If it says so again, the answer itself says that nothing was done.
+    assistant.chat.script = [AIMessage(content="I've logged 83 kg."), AIMessage(content="I have recorded 83 kg.")]
+    events = await _ask(client, session_id, "Make that 83")
+    assert _answer(events) == "I have recorded 83 kg.\n\n(Nothing new was recorded or sent with this message.)"
+    assert await weight() == 84
+
+    # An answer that says so after the tool did run is not questioned.
+    calls = len(assistant.chat.calls)
+    assistant.chat.script = [_wants("log_measurements", weight=83), AIMessage(content="I logged 83 kg.")]
+    assert _answer(await _ask(client, session_id, "83 kg, please log it")) == "I logged 83 kg."
+    assert len(assistant.chat.calls) == calls + 2 and await weight() == 83
 
 
 # --- Who a coach and a customer may ask about ---

@@ -27,7 +27,7 @@ from app.services.plan_generator import find_meal
 
 # The most requests one customer's chats may send in a day. Injury alerts have their own limit.
 REQUESTS_PER_DAY = 10
-_KINDS = {"workout_change": "workout", "question": "query"}
+_KINDS = {"workout_change": "workout", "diet_change": "diet", "question": "query"}
 _MEALS_ON_THE_PAGE = (
     "A meal request cannot be approved from the chat: the coach sets the portions and "
     "nutrition on the Requests page. It can be declined here."
@@ -35,9 +35,10 @@ _MEALS_ON_THE_PAGE = (
 
 
 class _NewRequest(BaseModel):
-    kind: Literal["workout_change", "question"] = Field(
+    kind: Literal["workout_change", "diet_change", "question"] = Field(
         description="workout_change: they want their training changed. "
-        "question: anything else they want their coach to answer."
+        "diet_change: they want their diet changed as a whole (a swap in one meal is "
+        "request_meal_change). question: anything else they want their coach to answer."
     )
     description: str = Field(
         description="What the customer asks, complete enough to be understood without this conversation",
@@ -163,8 +164,8 @@ def customer_request_tools(scope: ChatScope, customer: Customer) -> list[ChatToo
                 "the request as the AI answer, and the coach replies after it."
             )
         return (
-            f"The workout change request was sent to the coach (request {reference}). Tell the "
-            "customer. The coach decides; do not promise the change."
+            f"The {requests.LABELS[request.request_type]} was sent to the coach (request {reference}). "
+            "Tell the customer. The coach decides; do not promise the change."
         )
 
     async def request_meal_change(
@@ -197,16 +198,17 @@ def customer_request_tools(scope: ChatScope, customer: Customer) -> list[ChatToo
     return [
         make_tool(
             "list_my_requests",
-            "Everything the customer has asked their coach: meal requests, workout change requests, "
-            "injury reports and questions, with where each stands, the AI answer and the coach answer.",
+            "Everything the customer has asked their coach: meal requests, workout and diet change "
+            "requests, injury reports and questions, with where each stands, the AI answer and the "
+            "coach answer.",
             "Looking at your requests",
             list_my_requests,
         ),
         make_tool(
             "send_request",
-            "Send the coach a request from the customer: a change to their training, or a question. "
-            "Only when the customer asks for it to be sent. Not for an injury (report_injury) and "
-            "not for a meal (request_meal_change).",
+            "Send the coach a request from the customer: a change to their training, a change to "
+            "their diet as a whole, or a question. Only when the customer asks for it to be sent. "
+            "Not for an injury (report_injury) and not for a swap in one meal (request_meal_change).",
             "Sending your request to your coach",
             send_request,
             _NewRequest,
@@ -281,24 +283,25 @@ def coach_request_tools(scope: ChatScope, coach: Coach) -> list[ChatTool]:
     return [
         make_tool(
             "list_requests",
-            "What the coach's customers have asked: meal requests, workout change requests, injury "
-            "reports and questions, with each one's reference, who sent it, where it stands, the AI "
-            "answer and the coach answer.",
+            "What the coach's customers have asked: meal requests, workout and diet change requests, "
+            "injury reports and questions, with each one's reference, who sent it, where it stands, "
+            "the AI answer and the coach answer.",
             "Looking at your requests",
             list_requests,
             _RequestList,
         ),
         make_tool(
             "answer_request",
-            "Send the coach's answer to a customer's workout change request, injury report or "
-            "question, and close it. Only when the coach tells you to, with the coach's own words.",
+            "Send the coach's answer to a customer's workout or diet change request, injury report "
+            "or question, and close it. Only when the coach tells you to, with the coach's own words.",
             "Sending your answer",
             answer_request,
             _Answer,
         ),
         make_tool(
             "decline_request",
-            "Decline a customer's workout change request or meal request. Only when the coach tells you to.",
+            "Decline a customer's workout change request, diet change request or meal request. Only "
+            "when the coach tells you to.",
             "Declining the request",
             decline_request,
             _Decline,
