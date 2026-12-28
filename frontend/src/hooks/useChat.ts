@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError } from "../lib/api";
+import { ApiError, errorMessage } from "../lib/api";
 import {
   chatApi,
   localMessage,
@@ -10,6 +10,7 @@ import {
   type Person,
   type StreamEvent,
 } from "../lib/chat";
+import { isoDay } from "../lib/progress";
 import { useChatSessions } from "./useChatSessions";
 
 /** The answer that is being produced right now. */
@@ -21,14 +22,6 @@ export interface AnswerInProgress {
 }
 
 const CUT_SHORT = "The answer was cut short. Please try again.";
-
-function errorText(error: unknown): string {
-  // fetch() fails with a TypeError when the server cannot be reached.
-  if (error instanceof TypeError) {
-    return "Could not reach the server. Check your connection and try again.";
-  }
-  return error instanceof Error ? error.message : "Something went wrong. Please try again.";
-}
 
 /** Everything the chat page shows and can do: the chats, the open conversation and sending. */
 export function useChat() {
@@ -52,8 +45,8 @@ export function useChat() {
 
   const report = (err: unknown) => {
     // A 403 means the assistant is not available, which is different from a failed message.
-    if (err instanceof ApiError && err.status === 403) setNotice(errorText(err));
-    else setError(errorText(err));
+    if (err instanceof ApiError && err.status === 403) setNotice(errorMessage(err));
+    else setError(errorMessage(err));
   };
 
   // Runs once when the page opens, and stops any answer in progress when the page is left.
@@ -208,6 +201,7 @@ export function useChat() {
         focus_id: sentWith.focusId,
         language: sentWith.language,
         document_id: attachment?.id,
+        today: isoDay(new Date()),
       };
       await streamAnswer(sessionId, message, controller.signal, onEvent);
     } catch (err) {

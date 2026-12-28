@@ -8,6 +8,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
 
 from app.api.router import api_router
+from app.api.routes.chat import max_audio_bytes
 from app.api.routes.medical_documents import max_upload_bytes
 from app.core.config import settings
 from app.core.rate_limit import limiter
@@ -52,14 +53,18 @@ async def security_headers(
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # The largest legitimate payload (a full week of meal changes) is a few kilobytes.
 MAX_BODY_BYTES = 256 * 1024
-# The one exception: a medical document is uploaded as the body of the request. The route
-# counts the bytes as they arrive as well, so a request that hides its size is still stopped.
-UPLOAD_PATH = f"{settings.API_V1_PREFIX}/medical-documents"
+# The exceptions: a medical document and a voice recording are sent as the body of the
+# request. Each route counts the bytes as they arrive as well, so a request that hides its
+# size is still stopped.
+UPLOAD_LIMITS = {
+    f"{settings.API_V1_PREFIX}/medical-documents": max_upload_bytes,
+    f"{settings.API_V1_PREFIX}/chat/transcribe": max_audio_bytes,
+}
 
 
 def _body_limit(request: Request) -> int:
-    is_upload = request.method == "POST" and request.url.path.rstrip("/") == UPLOAD_PATH
-    return max_upload_bytes() if is_upload else MAX_BODY_BYTES
+    limit = UPLOAD_LIMITS.get(request.url.path.rstrip("/")) if request.method == "POST" else None
+    return limit() if limit else MAX_BODY_BYTES
 
 
 @app.middleware("http")

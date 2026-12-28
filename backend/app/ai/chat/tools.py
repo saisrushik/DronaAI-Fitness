@@ -4,6 +4,8 @@ Nothing about the user is put in the prompt except their first name. The assista
 ask for what it needs, and each tool can read only what that user may see:
 
 - a customer's tools read that customer and nobody else, and take no person as an argument;
+- a plan can be asked for whole, or for one day ("tomorrow", "Friday"). Which weekday that
+  is, is worked out here from the user's date, not by the model;
 - a customer can read their own health metrics and log a measurement they give
   (health_tools.py), and read their own medical history (medical_tools.py);
 - a customer with a coach can also send the coach a request and follow it, and a coach can
@@ -15,11 +17,12 @@ ask for what it needs, and each tool can read only what that user may see:
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, create_model, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.chat import alerts, lookups
+from app.ai.chat.days import DAY_CHOICES, as_day_choice, weekday_asked_for
 from app.ai.chat.health_tools import health_tools
 from app.ai.chat.medical_tools import customer_medical_history_text, medical_tools
 from app.ai.chat.request_tools import coach_request_tools, customer_request_tools
@@ -42,6 +45,25 @@ class _InjuryReport(BaseModel):
     )
 
 
+class _PlanDay(BaseModel):
+    day: Literal[DAY_CHOICES] | None = Field(  # type: ignore[valid-type]
+        default=None,
+        description=(
+            "Give it when the question is about one day: today, tomorrow, yesterday or a "
+            "weekday. Only that day of the plan is returned. Leave it out for the whole week."
+        ),
+    )
+
+    @field_validator("day", mode="before")
+    @classmethod
+    def _as_written(cls, value: object) -> object:
+        return as_day_choice(value) if isinstance(value, str) else value
+
+
+def _weekday(scope: ChatScope, day: str | None) -> str | None:
+    return weekday_asked_for(day, scope.today) if day else None
+
+
 def _handbook_tool(retriever: Retriever) -> ChatTool:
     async def search_handbook(handbook: str, query: str) -> str:
         found = await retriever.retrieve(handbook, [query])
@@ -62,15 +84,17 @@ def _handbook_tool(retriever: Retriever) -> ChatTool:
 # --- A customer's own tools ---
 
 
-def _own_data_tools(db: AsyncSession, customer: Customer) -> list[ChatTool]:
+def _own_data_tools(scope: ChatScope, customer: Customer) -> list[ChatTool]:
+    db = scope.db
+
     async def profile() -> str:
         return lookups.profile_text(customer)
 
-    async def workout_plan() -> str:
-        return await lookups.customer_plan_text(db, customer, "workout")
+    async def workout_plan(day: str | None = None) -> str:
+        return await lookups.customer_plan_text(db, customer, "workout", _weekday(scope, day))
 
-    async def diet_plan() -> str:
-        return await lookups.customer_plan_text(db, customer, "diet")
+    async def diet_plan(day: str | None = None) -> str:
+        return await lookups.customer_plan_text(db, customer, "diet", _weekday(scope, day))
 
     async def progress() -> str:
         return await lookups.progress_text(db, customer, params.chat.progress_days)
@@ -85,15 +109,19 @@ def _own_data_tools(db: AsyncSession, customer: Customer) -> list[ChatTool]:
         ),
         make_tool(
             "get_my_workout_plan",
-            "The customer's own current workout plan: every training day with its exercises, sets and reps.",
+            "The customer's own current workout plan: every training day with its exercises, sets "
+            "and reps. With a day, only that day's session, or that it is a rest day.",
             "Reading the workout plan",
             workout_plan,
+            _PlanDay,
         ),
         make_tool(
             "get_my_diet_plan",
-            "The customer's own current diet plan: the targets and every day's meals with portions.",
+            "The customer's own current diet plan: the targets and every day's meals with portions. "
+            "With a day, only that day's meals.",
             "Reading the diet plan",
             diet_plan,
+            _PlanDay,
         ),
         make_tool(
             "get_my_progress",
@@ -134,7 +162,7 @@ def _injury_tool(scope: ChatScope, customer: Customer) -> ChatTool:
 
 async def _customer_tools(scope: ChatScope, customer: Customer) -> list[ChatTool]:
     tools = [
-        *_own_data_tools(scope.db, customer),
+        *_own_data_tools(scope, customer),
         *health_tools(scope, customer),
         *medical_tools(scope, customer),
     ]
@@ -174,22 +202,22 @@ async def _selected_customers(scope: ChatScope, coach: Coach) -> dict[str, Custo
 
 def _selected_customer_tools(scope: ChatScope, customers: dict[str, Customer]) -> list[ChatTool]:
     """Profile, plans, progress and medical history of the customers the coach selected. The
-    only argument is which of them, and only their short names are accepted."""
+    argument is which of them, and only their short names are accepted. A plan can also be
+    asked for one day."""
     db = scope.db
     names = tuple(customers)
-    choice = create_model(
-        "CustomerChoice",
-        customer=(Literal[names], Field(description=f"Which customer: one of {', '.join(names)}")),  # type: ignore[valid-type]
-    )
+    which = (Literal[names], Field(description=f"Which customer: one of {', '.join(names)}"))  # type: ignore[valid-type]
+    choice = create_model("CustomerChoice", customer=which)
+    plan_choice = create_model("CustomerPlanChoice", __base__=_PlanDay, customer=which)
 
     async def profile(customer: str) -> str:
         return lookups.profile_text(customers[customer])
 
-    async def workout_plan(customer: str) -> str:
-        return await lookups.coach_plan_text(db, customers[customer], "workout")
+    async def workout_plan(customer: str, day: str | None = None) -> str:
+        return await lookups.coach_plan_text(db, customers[customer], "workout", _weekday(scope, day))
 
-    async def diet_plan(customer: str) -> str:
-        return await lookups.coach_plan_text(db, customers[customer], "diet")
+    async def diet_plan(customer: str, day: str | None = None) -> str:
+        return await lookups.coach_plan_text(db, customers[customer], "diet", _weekday(scope, day))
 
     async def progress(customer: str) -> str:
         return await lookups.progress_text(db, customers[customer], params.chat.progress_days)
@@ -208,17 +236,19 @@ def _selected_customer_tools(scope: ChatScope, customers: dict[str, Customer]) -
         ),
         make_tool(
             "get_customer_workout_plan",
-            "A selected customer's current workout plan: every training day with its exercises, sets and reps.",
+            "A selected customer's current workout plan: every training day with its exercises, sets "
+            "and reps. With a day, only that day's session, or that it is a rest day.",
             "Reading the workout plan",
             workout_plan,
-            choice,
+            plan_choice,
         ),
         make_tool(
             "get_customer_diet_plan",
-            "A selected customer's current diet plan: the targets and every day's meals with portions.",
+            "A selected customer's current diet plan: the targets and every day's meals with portions. "
+            "With a day, only that day's meals.",
             "Reading the diet plan",
             diet_plan,
-            choice,
+            plan_choice,
         ),
         make_tool(
             "get_customer_progress",

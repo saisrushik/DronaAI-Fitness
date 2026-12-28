@@ -11,10 +11,12 @@ browser, in small pieces, as Server-Sent Events:
 """
 
 import asyncio
+import base64
 import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -22,23 +24,30 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import joinedload
 
+from app.ai import speech
 from app.ai import translate as translation
 from app.ai.chat import service as chat_service
+from app.ai.chat.days import users_today
 from app.ai.chat.languages import ENGLISH, LANGUAGES, tagged_language
 from app.ai.chat.service import ChatAnswer, ChatUnavailable
 from app.ai.chat.scope import ChatScope
 from app.ai.config import ai_settings
 from app.ai.params import params
 from app.api.deps import get_current_user
-from app.core.rate_limit import CHAT_LIMIT, TRANSLATE_LIMIT, limiter
+from app.api.uploads import read_body
+from app.core.rate_limit import CHAT_LIMIT, SPEECH_LIMIT, TRANSLATE_LIMIT, limiter
 from app.db.models import ChatMessage, ChatSession, User
 from app.db.session import get_db, get_session_factory
 from app.schemas.chat import (
+    MESSAGE_MAX_CHARS,
     ChatMessageResponse,
     ChatSessionResponse,
     Person,
     RenameSession,
     SendMessage,
+    SpeakMessage,
+    SpokenPart,
+    Transcript,
     TranslateMessage,
     TranslationResponse,
 )
@@ -158,29 +167,103 @@ async def translate_message(
 ) -> TranslationResponse:
     """An answer in another language, with Sarvam Translate. A translation is kept with the
     message, so asking for the same language again costs nothing."""
-    message = await chat_store.own_message(db, user, message_id)
-    if message is None or message.role != "assistant":
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found")
+    message = await _own_answer(db, user, message_id)
     source = chat_store.language_of(message)
     if body.language == source:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"This answer is already in {LANGUAGES[source]}."
         )
+    return TranslationResponse(language=body.language, text=await _translated(db, message, body.language))
 
+
+async def _own_answer(db: AsyncSession, user: User, message_id: uuid.UUID) -> ChatMessage:
+    message = await chat_store.own_message(db, user, message_id)
+    if message is None or message.role != "assistant":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found")
+    return message
+
+
+async def _translated(db: AsyncSession, message: ChatMessage, language: str) -> str:
+    """The answer in another language: the translation kept with it, or a new one."""
     kept: dict[str, str] = (message.meta or {}).get("translations", {})
-    if body.language not in kept:
-        translator = translation.get_translator() if ai_settings.AI_ENABLED else None
-        if translator is None:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Translation is switched off.")
-        try:
-            text = await translation.translate_text(translator, message.content, source, body.language)
-        except translation.TranslationError as problem:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(problem)) from problem
-        kept = {**kept, body.language: text}
-        # A new dictionary, so the change to the JSON column is seen and saved.
-        message.meta = {**(message.meta or {}), "translations": kept}
-        await db.commit()
-    return TranslationResponse(language=body.language, text=kept[body.language])
+    if language in kept:
+        return kept[language]
+    translator = translation.get_translator() if ai_settings.AI_ENABLED else None
+    if translator is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Translation is switched off.")
+    source = chat_store.language_of(message)
+    try:
+        text = await translation.translate_text(translator, message.content, source, language)
+    except translation.TranslationError as problem:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(problem)) from problem
+    # A new dictionary, so the change to the JSON column is seen and saved.
+    message.meta = {**(message.meta or {}), "translations": {**kept, language: text}}
+    await db.commit()
+    return text
+
+
+# --- Voice ---
+
+
+def max_audio_bytes() -> int:
+    return params.speech.max_audio_mb * 1024 * 1024
+
+
+@router.post("/transcribe", response_model=Transcript)
+@limiter.limit(SPEECH_LIMIT)
+async def transcribe(request: Request, user: User = Depends(get_current_user)) -> Transcript:
+    """What was said in a voice recording, with Sarvam Saaras, and the language it was said
+    in. Filler words ("um", a leading "So,") are taken out. The recording is the body of the
+    request. It is not stored."""
+    _require_chat()
+    listener = speech.get_listener()
+    if listener is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Voice input is switched off.")
+    too_large = f"The recording is larger than {params.speech.max_audio_mb} MB."
+    audio = await read_body(request, max_audio_bytes(), too_large)
+    kind = speech.audio_kind(audio)
+    if kind is None:
+        raise HTTPException(415, "This recording is in a format that cannot be used.")
+    try:
+        heard = await listener.transcribe(audio, kind)
+    except speech.SpeechError as problem:
+        raise HTTPException(problem.status_code, str(problem)) from problem
+    text = speech.without_fillers(heard.text) if params.speech.remove_fillers else heard.text
+    if not text:
+        raise HTTPException(422, "No speech was heard. Please try again, a little closer to the microphone.")
+    return Transcript(text=text[:MESSAGE_MAX_CHARS], language=heard.language)
+
+
+@router.post("/messages/{message_id}/speech", response_model=SpokenPart)
+@limiter.limit(SPEECH_LIMIT)
+async def speak_message(
+    request: Request,
+    message_id: uuid.UUID,
+    body: SpeakMessage,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SpokenPart:
+    """One part of an answer read aloud, with Sarvam Bulbul, in the language the answer is
+    shown in: its own, or one it was translated into. The page asks for the parts in turn
+    and plays them one after another. The audio is MP3. It is not stored."""
+    message = await _own_answer(db, user, message_id)
+    if body.language not in speech.SPEAKABLE:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"Read aloud is not available in {LANGUAGES[body.language]} yet."
+        )
+    speaker = speech.get_speaker() if ai_settings.AI_ENABLED else None
+    if speaker is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Read aloud is switched off.")
+    own = body.language == chat_store.language_of(message)
+    text = message.content if own else await _translated(db, message, body.language)
+    parts = speech.spoken_parts(text)
+    if body.part >= len(parts):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is nothing more to read aloud.")
+    try:
+        audio = await speaker.speak(parts[body.part], body.language)
+    except speech.SpeechError as problem:
+        raise HTTPException(problem.status_code, str(problem)) from problem
+    return SpokenPart(part=body.part, parts=len(parts), audio=base64.b64encode(audio).decode())
 
 
 # --- Sending a message ---
@@ -222,7 +305,9 @@ async def send_message(
     question = chat_store.add_message(db, session, "user", body.content, meta=meta)
     await db.commit()
 
-    stream = _answer_stream(request, session_factory, user.id, session.id, question, focus, body.document_id)
+    stream = _answer_stream(
+        request, session_factory, user.id, session.id, question, focus, body.document_id, users_today(body.today)
+    )
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
@@ -239,6 +324,7 @@ async def _answer_stream(
     question: ChatMessage,
     focus: Person | None,
     attached_id: uuid.UUID | None = None,
+    today: date | None = None,
 ) -> AsyncIterator[str]:
     """Writes the answer, sends it piece by piece, and stores what was sent.
 
@@ -262,6 +348,7 @@ async def _answer_stream(
             focus=focus,
             people=await chat_store.people_in_conversation(db, user, session),
             language=session.language,
+            today=today or users_today(),
             documents=documents,
             attached=next((document for document in documents if document.id == attached_id), None),
         )

@@ -200,11 +200,13 @@ def attachment_of(message: ChatMessage) -> Attachment | None:
 
 
 def language_of(message: ChatMessage) -> str:
-    """The code of the language an answer is written in. The fixed replies (an answer that
-    was blocked, the emergency reply) are in English whatever the session's language."""
+    """The code of the language an answer is written in. A reply that stands in for a
+    blocked answer is in English whatever the session's language."""
     meta = message.meta or {}
-    if message.status == "blocked" or meta.get("rule") == "emergency":
+    if message.status == "blocked":
         return ENGLISH
+    if meta.get("rule") == "emergency":
+        return meta.get("language_code") or ENGLISH
     return meta.get("language_code") or _CODE_BY_NAME.get(meta.get("language", ""), ENGLISH)
 
 

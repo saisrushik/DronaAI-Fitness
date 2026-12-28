@@ -2,11 +2,13 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import date
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.chat.days import users_today
 from app.db.models import CustomerRequest, MedicalDocument, User
 from app.schemas.chat import Person
 
@@ -23,6 +25,8 @@ class ChatScope:
     people: list[Person] = field(default_factory=list)
     # The language to answer in, as a code. None means English.
     language: str | None = None
+    # The calendar date where the user is, so "today" and "tomorrow" can be answered.
+    today: date = field(default_factory=users_today)
     # The customer's medical documents attached in this session that still exist, oldest
     # first, and the one attached to the message being answered.
     documents: list[MedicalDocument] = field(default_factory=list)

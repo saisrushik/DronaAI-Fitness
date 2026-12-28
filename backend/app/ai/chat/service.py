@@ -2,6 +2,9 @@
 
     emergency screen -> agent (looks facts up with tools) -> Prism safety check -> answer
 
+The emergency screen and the injury check read English. A message in another language (the
+user spoke or tagged one) is put into English for them first, with Sarvam Translate.
+
 Alongside, for a customer who has a coach, the coach is alerted without being asked when the
 message reports an injury: by the agent (the `report_injury` tool), and as a backstop by
 Prism's own reading of the message.
@@ -29,8 +32,10 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langsmith import traceable
 
 from app.ai import prompts, service
+from app.ai import translate as translation
 from app.ai.chat import alerts, lookups, safety
 from app.ai.chat.agent import build_agent
+from app.ai.chat.days import today_line
 from app.ai.chat.languages import ENGLISH, LANGUAGES, language_name
 from app.ai.chat.scope import ChatScope
 from app.ai.chat.tools import tools_for
@@ -62,6 +67,9 @@ _NOT_DONE = (
     "answer again without saying that it was done."
 )
 _NOTHING_CHANGED = "(Nothing new was recorded or sent with this message.)"
+# Seconds a message may take to be put into English for the checks that read English, and
+# the emergency reply into the user's language. Past it, the turn goes on without.
+_TRANSLATION_SECONDS = 8.0
 
 
 class ChatUnavailable(RuntimeError):
@@ -168,8 +176,11 @@ def _language_line(code: str | None) -> str:
         )
     return (
         f"Always answer in {name}, written in its own script, whatever language the message is "
-        "written in. Do not mix in sentences from another language. The names of exercises and "
-        "foods may stay as they are written in the plan."
+        "written in. The whole answer is in that one language and script: do not mix in words "
+        f"or sentences in English or any other language. Write the names of exercises and foods "
+        f"in {name} script too, as they sound. Numbers stay as digits, and short units such as "
+        "kg, g and kcal may stay as they are. Where the language marks the speaker as a man or "
+        f"a woman, speak of yourself as a {params.chat.speaks_as}."
     )
 
 
@@ -178,6 +189,7 @@ def _conversation(scope: ChatScope, history: list[ChatMessage], question: str) -
         scope.role,
         first_name=scope.user.first_name,
         focus=_focus_line(scope),
+        today=today_line(scope.today),
         documents=_documents_line(scope),
         language=_language_line(scope.language),
     )
@@ -236,6 +248,7 @@ def _turn_inputs(inputs: dict) -> dict:
         "question": inputs["question"],
         "role": scope.role,
         "answer_language": language_name(scope.language),
+        "today": scope.today.isoformat(),
         "selected": scope.focus.name if scope.focus else None,
         "attached_document": scope.attached.file_name if scope.attached else None,
         "earlier_messages": len(inputs["history"]),
@@ -256,11 +269,17 @@ async def _turn(
     scope: ChatScope, history: list[ChatMessage], question: str, notify: Callable[[str], None]
 ) -> ChatAnswer:
     customer = scope.user.customer
-    emergency = safety.emergency_reply(question)
+    # The emergency screen and the injury check read English. A message spoken or written
+    # in another language is put into English for them; the model still gets the original.
+    screened = await _between(question, scope.language, ENGLISH) or question
+    emergency = safety.emergency_reply(question) or safety.emergency_reply(screened)
     if emergency:
         alerted = customer is not None and await alerts.report_emergency(scope.db, scope.user, customer)
         text = f"{emergency}\n\n{_COACH_ALERTED}" if alerted else emergency
-        return ChatAnswer(text, "complete", {"rule": "emergency"}, rule="emergency")
+        # In the user's language when it can be translated in time, otherwise in English.
+        translated = await _between(text, ENGLISH, scope.language)
+        code = scope.language if translated else ENGLISH
+        return ChatAnswer(translated or text, "complete", {"rule": "emergency", "language_code": code}, rule="emergency")
 
     gateway = get_chat_gateway()
     if not gateway.provider_names:
@@ -269,7 +288,7 @@ async def _turn(
     reviewer = get_reviewer()
     # Prism reads the message for an injury while the agent works, so it costs no time.
     watching = customer is not None and customer.coach_id is not None
-    injury_check = asyncio.ensure_future(safety.injury_probability(reviewer, question)) if watching else None
+    injury_check = asyncio.ensure_future(safety.injury_probability(reviewer, screened)) if watching else None
     try:
         try:
             text, meta = await _draft(scope, gateway, history, question, notify)
@@ -296,6 +315,21 @@ async def _turn(
     else:
         checked = ChatAnswer(safety.BLOCKED_REPLY, "blocked", meta, rule=verdict.flagged[0])
     return await _finish(scope, checked)
+
+
+async def _between(text: str, source: str | None, target: str | None) -> str | None:
+    """The text put from one language into another with Sarvam Translate. None when both
+    are the same language, or it cannot be done in time: the caller then goes on without."""
+    source, target = source or ENGLISH, target or ENGLISH
+    translator = translation.get_translator() if source != target else None
+    if translator is None:
+        return None
+    try:
+        return await asyncio.wait_for(
+            translation.translate_text(translator, text, source, target), _TRANSLATION_SECONDS
+        )
+    except Exception:  # noqa: BLE001 - a check that cannot be helped must not stop the answer
+        return None
 
 
 async def _draft(

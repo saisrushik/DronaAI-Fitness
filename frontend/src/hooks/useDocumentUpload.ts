@@ -1,18 +1,11 @@
 import { useState } from "react";
+import { errorMessage } from "../lib/api";
 import {
   fileProblem,
   medicalApi,
   type DocumentSource,
   type MedicalDocument,
 } from "../lib/medicalDocuments";
-
-function errorText(error: unknown): string {
-  // fetch() fails with a TypeError when the server cannot be reached.
-  if (error instanceof TypeError) {
-    return "Could not reach the server. Check your connection and try again.";
-  }
-  return error instanceof Error ? error.message : "Could not upload the file. Please try again.";
-}
 
 /** Uploads one medical document at a time, from the profile or from a chat. */
 export function useDocumentUpload(source: DocumentSource) {
@@ -31,7 +24,7 @@ export function useDocumentUpload(source: DocumentSource) {
     try {
       return await medicalApi.upload(file, source);
     } catch (err) {
-      setError(errorText(err));
+      setError(errorMessage(err, "Could not upload the file. Please try again."));
       return null;
     } finally {
       setUploading(null);

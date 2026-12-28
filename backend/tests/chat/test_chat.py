@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -10,13 +11,16 @@ from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy import select
 
 from app.ai import service
+from app.ai import translate as translation
 from app.ai.chat import request_tools, safety
 from app.ai.chat import service as chat_service
+from app.ai.chat.days import as_day_choice, today_line, users_today, weekday_asked_for
 from app.ai.config import ai_settings
 from app.ai.gateway.router import text_of
 from app.api.routes import chat as chat_routes
 from app.db.models import ChatMessage, ChatSession, GuardrailEvent, User, WorkoutDietPlan
 from app.services import chat_store
+from app.services.food_catalog import WEEKDAYS
 from app.services.plan_generator import find_meal
 from tests.ai.fakes import FakeChat, FakeRetriever, HttpError, gateway_of, guidance
 from tests.conftest import COACH, CUSTOMER, CUSTOMER_PROFILE, login, register, sent_plan
@@ -47,6 +51,8 @@ def assistant(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(chat_service, "get_chat_gateway", lambda: gateway_of(chat))
     monkeypatch.setattr(chat_service, "get_reviewer", lambda: reviewer)
     monkeypatch.setattr(service, "get_retriever", lambda: FakeRetriever(guidance()))
+    # No translation service unless a test gives one: a message is then screened as written.
+    monkeypatch.setattr(translation, "get_translator", lambda: None)
     return SimpleNamespace(chat=chat, reviewer=reviewer)
 
 
@@ -74,9 +80,14 @@ async def _new_session(client: AsyncClient) -> str:
 
 
 async def _ask(
-    client: AsyncClient, session_id: str, content: str, focus_id: str | None = None, language: str | None = None
+    client: AsyncClient,
+    session_id: str,
+    content: str,
+    focus_id: str | None = None,
+    language: str | None = None,
+    today: str | None = None,
 ) -> list[tuple[str, dict]]:
-    body = {"content": content, "focus_id": focus_id, "language": language}
+    body = {"content": content, "focus_id": focus_id, "language": language, "today": today}
     response = await client.post(f"{SESSIONS}/{session_id}/messages", json=body)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -132,7 +143,7 @@ async def test_the_assistant_looks_up_the_plan_then_streams_a_checked_answer(
     # The plan reached the model through the tool, not through the system message.
     system, question = assistant.chat.calls[0]
     assert "talking with Test," in system.content and question.content == "What do I train on Monday?"
-    assert "Monday" not in system.content
+    assert "Monday (" not in system.content
     looked_up = assistant.chat.calls[1][-1]
     assert isinstance(looked_up, ToolMessage) and "Monday (" in looked_up.content
     # Prism was shown the question and the answer before anything was sent.
@@ -183,6 +194,74 @@ async def test_earlier_messages_of_the_session_are_sent_with_a_new_question(
     # The chat used last is listed first, each under a title made from its first question.
     assert [s["title"] for s in (await client.get(SESSIONS)).json()] == [
         "How much protein should I eat?", "A question in another chat",
+    ]
+
+
+# --- Today, tomorrow and one day of a plan ---
+
+
+async def test_a_question_about_one_day_is_answered_from_that_day_of_the_plan(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    customer_id = await _customer_with_accepted_plan(client)
+    await _as(client, COACH["email"])
+    diet = await sent_plan(client, customer_id, "diet")
+    await _as(client, CUSTOMER["email"])
+    await client.post(f"/api/v1/plans/{diet['id']}/approve")
+    session_id = await _new_session(client)
+    # The date where the user is, sent by the browser: it is already tomorrow east of Greenwich.
+    today = datetime.now(timezone.utc).date() + timedelta(days=1)
+    tomorrow = WEEKDAYS[(today.weekday() + 1) % 7]
+
+    async def looked_up(tool: str, **args: str) -> str:
+        assistant.chat.script = [_wants(tool, **args), AIMessage(content="Here it is.")]
+        await _ask(client, session_id, "What is planned?", today=today.isoformat())
+        return _tool_said(assistant.chat)
+
+    # "Tomorrow" is turned into a weekday by the app, from the user's date, not by the model.
+    meals = await looked_up("get_my_diet_plan", day="Tomorrow")
+    assert today_line(today) in _sent_to_model(assistant.chat)[0]
+    assert "Daily target:" in meals and f"\n{tomorrow}:\n" in meals
+    assert not any(f"\n{day}:" in meals for day in WEEKDAYS if day != tomorrow)
+
+    # A training day gives that session only. A day without one is a rest day.
+    monday = await looked_up("get_my_workout_plan", day="monday")
+    assert "The session on Monday only:" in monday and "Monday (" in monday
+    assert not any(f"{day} (" in monday for day in WEEKDAYS[1:])
+    sunday = await looked_up("get_my_workout_plan", day="Sunday")
+    assert "Sunday is a rest day" in sunday and "Its training days are Monday," in sunday
+    # Without a day, or with an empty one, the whole week is given.
+    assert "Monday (" in await looked_up("get_my_workout_plan", day="") and "Saturday (" in _tool_said(assistant.chat)
+    assert "its arguments were not accepted" in await looked_up("get_my_workout_plan", day="someday")
+
+    # A date no clock could show now is not believed.
+    await _ask(client, session_id, "And today?", today="2020-01-01")
+    assert "2020" not in _sent_to_model(assistant.chat)[0] and "Today is " in _sent_to_model(assistant.chat)[0]
+
+    # A coach asks about one day of a customer's plan in the same way.
+    await _as(client, COACH["email"])
+    assistant.chat.script = [
+        _wants("get_customer_workout_plan", customer="test", day="Sunday"), AIMessage(content="A rest day."),
+    ]
+    await _ask(client, await _new_session(client), "@test what does he train on Sunday?", focus_id=customer_id)
+    assert "Sunday is a rest day" in _tool_said(assistant.chat)
+
+
+def test_the_users_date_is_believed_only_when_a_clock_could_show_it() -> None:
+    now = datetime(2026, 12, 28, 20, 0, tzinfo=timezone.utc)  # 01:30 on the 29th in India
+    assert users_today(None, now) == date(2026, 12, 29)
+    assert users_today(date(2026, 12, 27), now) == date(2026, 12, 27)
+    assert users_today(date(2026, 12, 29), now) == date(2026, 12, 29)
+    assert users_today(date(2026, 12, 30), now) == date(2026, 12, 29)
+    assert users_today(date(2020, 1, 1), now) == date(2026, 12, 29)
+
+    monday = date(2026, 12, 28)
+    assert today_line(monday) == "Today is Monday, 28 December 2026. Tomorrow is Tuesday and yesterday was Sunday."
+    assert [weekday_asked_for(day, monday) for day in ("today", "tomorrow", "yesterday", "Friday")] == [
+        "Monday", "Tuesday", "Sunday", "Friday",
+    ]
+    assert [as_day_choice(word) for word in (" Tomorrow ", "friday", "TODAY", "", "someday")] == [
+        "tomorrow", "Friday", "today", None, "Someday",
     ]
 
 

@@ -1,5 +1,10 @@
 import { useRef, useState } from "react";
-import { knownTranslation, translateMessage, type ChatMessage } from "../../lib/chat";
+import {
+  DEFAULT_LANGUAGE,
+  knownTranslation,
+  translateMessage,
+  type ChatMessage,
+} from "../../lib/chat";
 
 /** Shows one answer in another language, and switches between that and the original. */
 export function useMessageTranslation(message: ChatMessage) {
@@ -36,6 +41,9 @@ export function useMessageTranslation(message: ChatMessage) {
   return {
     /** The text to show in the bubble: the translation, or the answer as it was written. */
     text: translated ?? message.content,
+    /** Code of the language that text is in. */
+    shownIn:
+      language && translated !== undefined ? language : (message.language ?? DEFAULT_LANGUAGE),
     /** Code of the language chosen, also while the original is being shown. */
     language,
     showOriginal,

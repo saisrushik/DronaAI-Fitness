@@ -1,14 +1,15 @@
-import { useId, useRef, type FormEvent, type KeyboardEvent } from "react";
-import { MAX_MESSAGE_LENGTH, type Attachment, type Person } from "../../lib/chat";
-import Tooltip from "../Tooltip";
+import { useId, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
+import { useVoiceInput } from "../../hooks/useVoiceInput";
+import { DEFAULT_LANGUAGE, MAX_MESSAGE_LENGTH, type Attachment, type Person } from "../../lib/chat";
 import AttachButton from "./AttachButton";
-import { MicIcon, SendIcon, StopIcon } from "./icons";
+import { SendIcon, StopIcon } from "./icons";
 import InputChip from "./InputChip";
-import { INPUT_BUTTON_OFF, ONE_LINE } from "./inputStyles";
+import { ONE_LINE } from "./inputStyles";
 import { languageName } from "./languages";
 import TagMenu from "./TagMenu";
 import { TAG_MENU_LABELS, tagOptionId } from "./tags";
 import { useTagMenu } from "./useTagMenu";
+import { VoiceButton, VoiceStatus } from "./VoiceInput";
 
 // The text box grows with its text without inline styles: a hidden copy of the text sits in the
 // same grid cell and sets the height. Both must wrap the same way, so they share these classes.
@@ -72,22 +73,53 @@ export default function ChatInput({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const menuId = useId();
   const hintId = useId();
+  // Set when spoken words are put in the box: the box then takes the focus, caret at the end.
+  const focusAfterRender = useRef(false);
+
+  // English is what answers are in when no language is chosen, so choosing it clears the chip.
+  const chooseLanguage = (code: string) =>
+    onLanguageChange(code === DEFAULT_LANGUAGE ? null : code);
+
   const menu = useTagMenu(textarea, {
     value,
     onChange,
     people,
     onPickPerson: onFocusChange,
-    onPickLanguage: (picked) => onLanguageChange(picked.code),
+    onPickLanguage: (picked) => chooseLanguage(picked.code),
   });
+
+  // What was said goes into the box for the user to read and send. The answer then comes in
+  // the language that was spoken, as if it had been chosen with "#".
+  const voice = useVoiceInput((heard) => {
+    const spoken = heard.text.trim();
+    if (spoken) {
+      const typed = value.trim() ? `${value.trimEnd()} ` : "";
+      focusAfterRender.current = true;
+      onChange(`${typed}${spoken}`.slice(0, MAX_MESSAGE_LENGTH));
+    }
+    if (heard.language) chooseLanguage(heard.language);
+  });
+
+  useLayoutEffect(() => {
+    const box = textarea.current;
+    if (!focusAfterRender.current || !box) return;
+    focusAfterRender.current = false;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, [value]);
+
   const uploading = attachment?.uploading ?? null;
   const attached = attachment?.attached ?? null;
+  const listening = voice.state === "recording" || voice.state === "transcribing";
   // A document can be sent on its own, without any text.
   const canSend =
     !disabled && !answering && !uploading && (value.trim() !== "" || attached !== null);
+  const shownError = voice.error || error;
 
   const send = () => {
     if (!canSend) return;
     menu.close();
+    voice.clearError();
     onSend();
   };
 
@@ -107,13 +139,13 @@ export default function ChatInput({
 
   return (
     <div className="border-t border-slate-100 px-4 py-3">
-      {error && (
+      {shownError && (
         <p role="alert" className="mb-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-          {error}
+          {shownError}
         </p>
       )}
 
-      {(focus || language || uploading || attached) && (
+      {(focus || language || uploading || attached || listening) && (
         <div className="mb-2 flex flex-wrap gap-2">
           {focus && (
             <InputChip
@@ -142,6 +174,7 @@ export default function ChatInput({
               onClear={attachment?.onRemove}
             />
           )}
+          <VoiceStatus state={voice.state} seconds={voice.seconds} level={voice.level} />
         </div>
       )}
 
@@ -189,20 +222,7 @@ export default function ChatInput({
 
         {/* Both tooltips sit above this row, which keeps them inside the card. */}
         <AttachButton onPick={attachment?.onPick ?? null} busy={uploading !== null} />
-        {/* Not connected yet. `aria-disabled` keeps it reachable, so the tooltip can explain why. */}
-        <Tooltip
-          text="Voice input will be added in the next phase, with Sarvam Saaras (speech to text)."
-          placement="row-end"
-        >
-          <button
-            type="button"
-            aria-disabled="true"
-            aria-label="Voice input"
-            className={INPUT_BUTTON_OFF}
-          >
-            <MicIcon />
-          </button>
-        </Tooltip>
+        <VoiceButton voice={voice} blocked={disabled || answering || uploading !== null} />
 
         {answering ? (
           <button

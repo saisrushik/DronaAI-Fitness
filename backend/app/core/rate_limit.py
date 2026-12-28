@@ -19,3 +19,5 @@ CHAT_LIMIT = "20/minute"
 DOCUMENT_LIMIT = "6/minute"
 # One call to Sarvam Translate, or a few for a long answer.
 TRANSLATE_LIMIT = "30/minute"
+# A recording turned into text, or one part of an answer read aloud: one call to Sarvam.
+SPEECH_LIMIT = "40/minute"

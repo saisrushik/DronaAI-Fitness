@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { AnswerInProgress } from "../../hooks/useChat";
 import type { ChatMessage } from "../../lib/chat";
+import DronaAvatar from "./DronaAvatar";
 import MessageBubble, { GrowingAnswer } from "./MessageBubble";
 
 // How far from the bottom (in pixels) still counts as following the conversation.
@@ -8,9 +9,21 @@ const FOLLOW_DISTANCE = 80;
 
 const DOT = "h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400 motion-reduce:animate-none";
 
-function StatusLine({ text }: { text: string }) {
+interface StatusProps {
+  text: string;
+  /** The answer above it already shows the face, so the line only lines up with its bubble. */
+  underAnswer: boolean;
+}
+
+function StatusLine({ text, underAnswer }: StatusProps) {
   return (
-    <p className="mt-4 flex items-center gap-2 text-sm text-slate-500">
+    <p
+      className={`mt-4 flex items-center gap-2 text-sm text-slate-500 ${underAnswer ? "pl-10" : ""}`}
+    >
+      {/* Decorative here: a name would be read out again with every new status. */}
+      {!underAnswer && (
+        <DronaAvatar decorative className="h-8 w-8 animate-pulse motion-reduce:animate-none" />
+      )}
       <span className="flex items-center gap-1" aria-hidden>
         <span className={`${DOT} [animation-delay:-0.3s]`} />
         <span className={`${DOT} [animation-delay:-0.15s]`} />
@@ -62,7 +75,9 @@ export default function MessageList({ messages, answer }: Props) {
         {answer?.text && <GrowingAnswer text={answer.text} />}
       </div>
       {/* Always present, so screen readers announce each new status. */}
-      <div aria-live="polite">{status && <StatusLine text={status} />}</div>
+      <div aria-live="polite">
+        {status && <StatusLine text={status} underAnswer={Boolean(answer?.text)} />}
+      </div>
     </div>
   );
 }

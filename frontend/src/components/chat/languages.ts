@@ -31,3 +31,21 @@ export type LanguageCode = Language["code"];
 /** English name for a language code. A code that is not in the list is shown as it is. */
 export const languageName = (code: string) =>
   LANGUAGES.find((language) => language.code === code)?.name ?? code;
+
+// The languages an answer can be read aloud in. The same list is in backend/app/ai/speech.py.
+const SPEAKABLE: readonly string[] = [
+  "bn-IN",
+  "en-IN",
+  "gu-IN",
+  "hi-IN",
+  "kn-IN",
+  "ml-IN",
+  "mr-IN",
+  "od-IN",
+  "pa-IN",
+  "ta-IN",
+  "te-IN",
+] satisfies readonly LanguageCode[];
+
+/** Whether an answer shown in this language can be read aloud. */
+export const canBeSpoken = (code: string) => SPEAKABLE.includes(code);

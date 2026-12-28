@@ -467,12 +467,13 @@ async def test_a_long_answer_is_translated_in_pieces_and_put_back_together(monke
         return httpx.Response(200, json={"translated_text": "नमस्ते", "source_language_code": "en-IN"})
 
     sarvam = translation.SarvamTranslator(
-        "secret", model="sarvam-translate:v1", timeout_seconds=5, transport=httpx.MockTransport(answer)
+        "secret", model="sarvam-translate:v1", speaks_as="man", timeout_seconds=5,
+        transport=httpx.MockTransport(answer),
     )
     assert await sarvam.translate("Hello", "en-IN", "hi-IN") == "नमस्ते"
     assert seen[0] == {
         "input": "Hello", "source_language_code": "en-IN", "target_language_code": "hi-IN",
-        "model": "sarvam-translate:v1", "key": "secret",
+        "model": "sarvam-translate:v1", "speaker_gender": "Male", "key": "secret",
     }
     with pytest.raises(translation.TranslationError, match="busy"):
         await sarvam.translate("Hello", "en-IN", "hi-IN")

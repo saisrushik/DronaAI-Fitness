@@ -124,10 +124,16 @@ plans:
 
 # Chat assistant.
 chat:
-  # Released prompts are never edited. Add chat_customer_v6.md and change the version here.
+  # Released prompts are never edited. Add chat_customer_v7.md and change the version here.
   prompt_versions:
-    customer: v5
-    coach: v5
+    customer: v6
+    coach: v6
+
+  # The assistant is Drona, an elderly teacher. Hindi and several other languages mark the
+  # speaker as a man or a woman in the verb ("I will give" is "dunga" for a man, "dungi" for
+  # a woman). This decides which form the assistant uses for itself, in its own answers and
+  # in translations. Keep it in step with the read-aloud voice (speech.tts_voice).
+  speaks_as: man
 
   # A little more varied than plan drafts, which use llm.temperature.
   temperature: 0.4
@@ -193,6 +199,51 @@ translation:
   # One call takes at most 2000 characters with this model. Longer answers are sent in pieces.
   max_chars_per_call: 1800
   timeout_seconds: 30
+
+# Voice in the chat. Audio is passed to Sarvam and back; the app does not store it.
+speech:
+  # Speech to text: the microphone. Saaras works out which language was spoken; the answer
+  # is then written in that language. One recording is at most 30 seconds (Sarvam's limit).
+  stt_model: saaras:v4
+  max_audio_mb: 5
+  # Below this confidence in the language that was spoken, the answer language stays as it was.
+  min_language_confidence: 0.6
+  # Take filler words out of what was said: sounds of hesitation ("um", "uh") anywhere, and
+  # a word that only starts a sentence off ("So, tell me ..."). The lists are in
+  # app/ai/speech.py. Saaras already drops most of them itself.
+  remove_fillers: true
+
+  # Text to speech: read aloud. Bulbul speaks 11 of the languages (see app/ai/speech.py).
+  #
+  # The assistant speaks as Drona, an elderly teacher: a deep, steady, unhurried voice.
+  # girish_hi_devotional is the deepest of the 35 male voices that were measured (about
+  # 75 to 85 Hz; shubh, the voice before it, is about 112 Hz), and it was understood in all
+  # 11 languages when its speech was turned back into text with Saaras. It is one voice for
+  # every language, so the assistant sounds like the same person throughout.
+  #
+  # A voice belongs to a model:
+  #   bulbul:v4-flash   <name>_<language>_<style>. Others to try, deep first:
+  #                     mani_hi_devotional, girish_en_documentary, mahesh_hi_documentary,
+  #                     anand_hi_documentary, sarang_en_narration.
+  #   bulbul:v3         a short name: aditya (deep and measured), kabir, shubh (neutral).
+  #                     varun is deeper, but Sarvam describes it as a villain's voice.
+  # All voices can be heard at https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/voices
+  tts_model: bulbul:v4-flash
+  tts_voice: girish_hi_devotional
+  # 1.0 is normal speed. A little slower gives each sentence weight.
+  tts_pace: 0.9
+  # 0.01 to 1.0. Low is steady and even from sentence to sentence, high is lively (Sarvam's
+  # default is 0.6).
+  tts_temperature: 0.4
+  # An answer is read aloud in parts, cut at line and sentence ends. Bulbul needs about 3
+  # seconds plus a second for every 200 characters, so the first part is short (the sound
+  # starts after about 4 seconds) and the later parts are made while an earlier one plays.
+  # One call takes at most 2500 characters.
+  tts_first_part_chars: 150
+  tts_chars_per_part: 300
+  # What is read aloud of one answer, at most.
+  tts_max_chars: 9600
+  timeout_seconds: 45
 
 # Evaluation pipeline (python -m evals.run). Not used by the running app.
 evals:

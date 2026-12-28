@@ -8,3 +8,6 @@ export const INPUT_BUTTON = `${ICON_BUTTON} border-slate-300 bg-white text-slate
 
 /** The same button for something that is not available. It looks disabled and does nothing. */
 export const INPUT_BUTTON_OFF = `${ICON_BUTTON} cursor-not-allowed border-slate-200 bg-slate-50 text-slate-300`;
+
+/** The same button while it is recording. Pressing it stops the recording. */
+export const INPUT_BUTTON_RECORDING = `${ICON_BUTTON} border-red-300 bg-red-50 text-red-600 transition hover:bg-red-100`;

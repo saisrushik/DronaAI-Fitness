@@ -12,7 +12,7 @@ The accounts and API keys the AI layer needs, where to get them, and where they 
 
 | # | Service | Used for | Cost | Variable |
 |---|---|---|---|---|
-| 1 | **Sarvam AI** | First-choice LLM for plans and chat; Prism (safety check); Document AI (reading medical documents); Translate (chat answers) | Account credits | `SARVAM_API_KEY` |
+| 1 | **Sarvam AI** | First-choice LLM for plans and chat; Prism (safety check); Document AI (reading medical documents); Translate (chat answers); Saaras (voice input); Bulbul (read aloud) | Account credits | `SARVAM_API_KEY` |
 | 2 | **Groq** | Second LLM in the gateway | Free tier | `GROQ_API_KEY` |
 | 3 | **Google AI Studio** | Third LLM in the gateway, and embeddings | Free tier | `GOOGLE_API_KEY` |
 | 4 | **OpenRouter** | Last LLM in the gateway | Free models | `OPENROUTER_API_KEY` |
@@ -485,9 +485,11 @@ Google's free tier allows a limited number of embedding requests a day. If the i
 
 A customer or a coach asks a question on the **Chat Assistant** page and gets an answer that uses their own data and the coach-approved handbooks.
 
+The assistant is shown and heard as **Drona**, an elderly teacher: a drawing of an Indian sage stands beside each answer and beside the line that says what the assistant is doing, and answers are read aloud in a deep, steady voice (see Read aloud). The drawing is an SVG in the code (`frontend/src/components/chat/DronaAvatar.tsx`), not an image file.
+
 ### What happens to a message
 
-1. **Emergency screen (code).** A message that describes a possible emergency (chest pain, cannot breathe, fainting, self-harm) is not sent to a model. The reply is fixed: stop, call 112, see a doctor.
+1. **Emergency screen (code).** A message that describes a possible emergency (chest pain, cannot breathe, fainting, self-harm) is not sent to a model. The reply is fixed: stop, call 112, see a doctor. The screen reads English, so a message in another language (spoken, or in a chat with a `#language`) is first put into English with Sarvam Translate, and the fixed reply is given in the user's language. If the translation cannot be made in time, the message goes on as written and the model's own rules are what is left.
 2. **The agent looks things up.** The model is told only the user's first name. To answer, it has to call tools: the profile, the workout plan, the diet plan, recent check-ins and weight change, the coach, and a handbook search. It may look things up at most `chat.max_tool_rounds` times.
 3. **Sarvam Prism checks the finished answer** against four questions: medical advice, unsafe training advice, extreme dieting, and shaming. If one reaches `chat.safety.block_threshold`, the answer is replaced with a short message and the original is never sent.
    An answer that a model cut off at its output limit is not used either: the next provider is asked.
@@ -505,8 +507,8 @@ If Prism cannot be reached, `chat.safety.when_unavailable` decides: `block` (the
 
 - **Selecting a person:** type `@` in the message box and choose. A coach chooses a customer; a customer chooses their coach. The choice shows as a chip above the box ("Asking about ...") and stays for the session until it is removed with the x. A name typed by hand after `@` counts the same.
 - **The conversation remembers who it is about.** Every customer a coach has selected in a session stays available for that session. After "@alex what are his workout plans?", the follow-up "and his diet plan?" is answered about Alex, with or without the chip. The chip only says who is selected right now.
-- **Tools are built for one user and one message.** A customer's tools take no person at all. A coach's customer tools take one argument, the customer, and accept only the short names of that coach's own customers selected in this conversation. Anything else the model writes is refused before a query is made.
-- **What reaches an AI provider:** the first name, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, the health metrics (the results of the calculators on My Stats), and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, free-text notes or the body measurements stored in the app. A measurement the customer types into the chat to have it logged is part of their message, so it does reach the provider. When requests are listed, their text is sent too: what the customer asked, the AI answer, the coach answer and, for a coach, the name of the customer who sent each one. When the medical history is read, the stored analysis is sent (section 13): results, stated conditions, medicines and advice as written, and precautions. The uploaded file and its text are not kept, so they are never sent to the chat model.
+- **Tools are built for one user and one message.** A customer's tools take no person at all. A coach's customer tools take one argument, the customer, and accept only the short names of that coach's own customers selected in this conversation. Anything else the model writes is refused before a query is made. The plan tools also take a day (see Today, tomorrow and one day of a plan).
+- **What reaches an AI provider:** the first name, the date where the user is, the message, and what the tools return: derived profile values (age band, BMI, goal, diet type, allergen groups, injuries by body part), the plans, check-in counts and averages, the change in weight, the health metrics (the results of the calculators on My Stats), and the coach's name, specialization, experience and bio. Never emails, phone numbers, dates of birth, free-text notes or the body measurements stored in the app. A measurement the customer types into the chat to have it logged is part of their message, so it does reach the provider. When requests are listed, their text is sent too: what the customer asked, the AI answer, the coach answer and, for a coach, the name of the customer who sent each one. When the medical history is read, the stored analysis is sent (section 13): results, stated conditions, medicines and advice as written, and precautions. The uploaded file and its text are not kept, so they are never sent to the chat model.
 - **Injury alerts are automatic.** When a customer says they are hurt or in pain, their coach is alerted without the customer being asked, and the answer says that an alert has been sent. The alert is an **injury request** on the coach's Requests page with a one-line description and the assistant's answer, shown as **AI answered**. It stays open: the coach's own response turns it into **Coach answered**, with the AI answer still shown above it. At most three a day for each customer.
 - **Two triggers, so an injury is not missed.** The assistant raises the alert itself. As a backstop, Prism reads every message from a customer who has a coach, and at or above `chat.safety.injury_alert_threshold` the alert is sent even if the assistant did not send it, or no model answered. The backstop stays quiet when the coach already has an injury report from the last 24 hours, because the message is then most likely a follow-up.
 - **A possible emergency** also sends the coach an urgent notification. It does not quote the message, which may be about self-harm.
@@ -557,12 +559,24 @@ The model sees its earlier answers ("I logged your weight as 84 kg") without the
 1. The prompts say that something is logged or sent only by a tool call made for the current message.
 2. In code (`_draft` in `backend/app/ai/chat/service.py`): if an answer says "I logged", "I've sent", "I have recorded" or "I declined" and no tool changed anything for that message, the model is told so and gets one more go ("Checking what was done" on the page). If it still says so, the answer ends with "(Nothing new was recorded or sent with this message.)". The check reads English only.
 
+### Today, tomorrow and one day of a plan
+
+The plans are written for the days of a week. Asked "what is my workout tomorrow?", the assistant used to list the whole week, because it did not know the date.
+
+- **The browser sends the user's date** with each message (`today`, the calendar date on their device). The server believes it only if a clock somewhere in the world could show it now, which is within a day of the date in UTC. Otherwise, or when none is sent, the date in India is used (`backend/app/ai/chat/days.py`).
+- **The model is told the date:** "Today is Monday, 28 December 2026. Tomorrow is Tuesday and yesterday was Sunday."
+- **The plan tools take a day.** `get_my_workout_plan`, `get_my_diet_plan` and the coach's `get_customer_workout_plan` and `get_customer_diet_plan` accept `today`, `tomorrow`, `yesterday` or a weekday. Which weekday "tomorrow" is, is worked out in code from the user's date, not by the model. The tool then returns only that day: the session with its warm-up and cool-down, or the day's meals under the daily target. A day with no session comes back as a rest day, with the plan's training days.
+- **Without a day** the whole week is returned, as before ("which days do I train?").
+- A plan whose days a coach has renamed ("Day 1") cannot be cut by weekday, so all of it is returned with a note.
+
 ### Answer language
 
-- Answers are in **English**, whatever language the question is written in.
-- To get answers in another language, type `#` and choose it (`#hindi`). It shows as a chip ("Answering in Hindi") and stays for the session until it is removed, or `#english` is chosen. A language typed by hand after `#` counts the same.
+- Answers are in **English**, whatever language a typed question is written in.
+- To get answers in another language, type `#` and choose it (`#hindi`), or speak in it (see Voice input). It shows as a chip ("Answering in Hindi") and stays for the session until it is removed, `#english` is chosen, or a message is spoken in another language. A language typed by hand after `#` counts the same.
+- **One language, one script.** An answer in another language is written wholly in that language's script, the names of exercises and foods included (written as they sound). Only digits and short units such as kg and kcal stay as they are.
+- **The assistant speaks of itself as a man.** Hindi and several other languages mark the speaker as a man or a woman in the verb. `chat.speaks_as` in `params.yaml` (`man` or `woman`) decides which form the assistant uses, in its own answers and in translations (Sarvam Translate's `speaker_gender`). It is `man`, to match the read-aloud voice; change both together.
 - The list is the 23 languages Sarvam's models support (`backend/app/ai/chat/languages.py`, and the same list in `frontend/src/components/chat/languages.ts`).
-- The fixed replies (the emergency reply, and the notes shown when an answer is blocked) are in English in every language. The emergency screen in code matches English words; in other languages the model's own rules handle an emergency.
+- The notes shown when an answer is blocked are in English in every language. The emergency reply is translated into the answer language when that can be done in time.
 
 ### Sessions
 
@@ -585,25 +599,46 @@ Under each answer, **Translate** lists the languages Sarvam supports, without th
 
 For a customer, the paperclip uploads a medical document and sends it with the message. See section 13. A coach cannot attach documents.
 
-### Not connected yet
+### Voice input (Sarvam Saaras)
 
-The page has the buttons, but no Sarvam model is called for them:
+The microphone, left of **Send**, records what is said and sends the recording to **Sarvam Saaras** (`saaras:v4`), which returns what was said, written in the language it was spoken in, and which language that was.
 
-| Button | Where | Now | Later |
-|---|---|---|---|
-| Microphone | Left of **Send** | Disabled. Hovering shows "Voice input will be added in the next phase, with Sarvam Saaras (speech to text)." | Speech to text (Saaras). `frontend/vercel.json` and the API both send `Permissions-Policy: microphone=()`, which must be changed then |
-| Speaker | Under each answer | Disabled. Hovering shows "Read aloud will be added in the next phase, with Sarvam Bulbul (text to speech)." | Text to speech (Bulbul) |
+- **Recording stops when the user stops speaking.** The page listens to the level of the microphone and compares it with the quiet of the room. Once speech has been heard, a pause of about 1.5 seconds ends the recording and the text is made. If nothing is heard for 8 seconds, the recording ends and nothing is sent. **Stop** still works, and 30 seconds is the most one recording can be (Sarvam's limit). The timings are named constants at the top of `frontend/src/hooks/useVoiceInput.ts`; what counts as speech is in `frontend/src/lib/speechDetector.ts`. In a room with loud, steady noise a pause may not be noticed: the recording then runs until **Stop** or 30 seconds. A browser that cannot measure the microphone falls back to **Stop** only.
+- **Filler words are taken out** (`without_fillers` in `backend/app/ai/speech.py`; `speech.remove_fillers` turns it off). Saaras already leaves most hesitation out. What is still removed: sounds of hesitation anywhere ("um", "uh", "hmm"), a word that only starts a sentence off when a comma follows it ("So, tell me ..." becomes "Tell me ..."; also "Well,", "Like,", "You know,", "I mean,", "Basically,", and "so" and "I mean" in Hindi and Telugu), and "you know", "I mean" or "like" between two commas. The lists are short on purpose: "Okay." stays, because it can be an answer, and "So far I lost 2 kg" stays as it is. In other languages only the hesitation sounds are removed.
+- **The text goes into the message box, not straight to the assistant.** Speech recognition can mishear a word; the user reads it and presses Send.
+- **The answer comes in the language that was spoken.** The language Saaras reports becomes the answer language of the chat, exactly as a `#language` does. Speak Telugu and the answer is in Telugu; speak English in the next message and the answers are in English again. Below `speech.min_language_confidence`, or for a language the assistant does not answer in, the answer language is left as it was.
+- **The recording is not stored.** It is checked (WebM, Ogg, MP4, WAV or MP3, told from its first bytes; at most `speech.max_audio_mb`), passed to Sarvam and dropped.
+- The browser asks for permission to use the microphone. `frontend/vercel.json` allows it for the site itself (`Permissions-Policy: microphone=(self)`). The API's own responses still send `microphone=()`: they are not pages.
+
+### Read aloud (Sarvam Bulbul)
+
+The speaker under each answer reads it with **Sarvam Bulbul** (`bulbul:v4-flash`) in the language the answer is being shown in: its own, or the one it has been translated into. An English answer is read in English; once it is translated into Telugu, the Telugu text is read, in Telugu.
+
+- **The voice is Drona's: an elderly teacher, deep, steady and unhurried.** Four settings under `speech` in `params.yaml` make it:
+
+  | Setting | Value | Why |
+  |---|---|---|
+  | `tts_model` | `bulbul:v4-flash` | Has voices recorded in a style ("devotional", "documentary", "narration"); also a little quicker to make than `bulbul:v3` (3.6 seconds against 4.1 for a first part) |
+  | `tts_voice` | `girish_hi_devotional` | The deepest of the 35 male voices that were measured: about 75 to 85 Hz, against about 112 Hz for `shubh`, the voice before it. It is one voice for all 11 languages |
+  | `tts_pace` | `0.9` | A little slower than normal, so each sentence has weight |
+  | `tts_temperature` | `0.4` | Steadier from sentence to sentence than Sarvam's default of 0.6 |
+
+  How it was chosen: one sentence was made with every candidate voice and the pitch was measured; the deepest was then made to speak the same sentence in all 11 languages and the speech was turned back into text with Saaras, which matched in every language. Numbers and units are read as words ("150 g" as "one hundred and fifty gram"). **What a measurement cannot tell is how the voice sounds to a person.** Listen to it, and if it is not right, `params.yaml` lists the next voices to try; all of them can be heard on [Sarvam's voices page](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/voices). `varun` (`bulbul:v3`) is deeper than most, but Sarvam describes it as a villain's voice, so it was not used.
+- **It is read in parts.** Bulbul takes longer the more text it is given, so the answer is cut at line and sentence ends into a short first part (`speech.tts_first_part_chars`) and longer later parts (`speech.tts_chars_per_part`). The page asks for the parts in turn and plays each as it arrives, so the sound starts after 4 to 5 seconds whatever the length of the answer.
+- **Bulbul speaks 11 of the 23 languages:** Bengali, English, Gujarati, Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu. For the others the button is off and says so.
+- The dash in front of a list item is not read out. The audio is MP3 and is not stored.
+- 40 voice requests a minute for each client (a recording, or one part of an answer). Settings are under `speech` in `params.yaml`.
 
 ### Setting it up
 
 1. **Create the tables** (from `backend`, after every pull that adds a migration): `alembic upgrade head`. The chat needs `e7a9c1d3f5b6` (the `chat` schema) and `f8b0d2e4a6c7` (the answer language of a session, and the AI answer on a request). Your computer and Render share one database, so push the code soon after: a Render rebuild of older code fails at the migration step once the database is ahead of it.
 2. `AI_ENABLED=true` and `SARVAM_API_KEY` must be set (Prism uses the Sarvam key). With `AI_ENABLED=false` the chat is switched off; old conversations can still be read.
 3. Settings are under `chat` in `params.yaml`: prompt versions, temperature, answer length, history length, lookups allowed, time budget, streaming speed and the safety check.
-4. The prompts are `backend/app/ai/prompts/chat_customer_v5.md` and `chat_coach_v5.md`. A released prompt is never edited: add `_v6` and change the version in `params.yaml`. Earlier versions are kept for reference only: version 1 asked the customer before the coach was told, version 2 has no request tools, version 3 has no diet change requests, health metrics or measurement logging, and version 4 has no medical documents.
+4. The prompts are `backend/app/ai/prompts/chat_customer_v6.md` and `chat_coach_v6.md`. A released prompt is never edited: add `_v7` and change the version in `params.yaml`. Earlier versions are kept for reference only: version 1 asked the customer before the coach was told, version 2 has no request tools, version 3 has no diet change requests, health metrics or measurement logging, version 4 has no medical documents, and version 5 does not know the date.
 
 ### Limits
 
-- 20 messages a minute for each client, and 2,000 characters a message. There is no daily cap.
+- 20 messages a minute for each client, and 2,000 characters a message. There is no daily cap. Voice: 40 requests a minute; translation: 30.
 - An answer usually takes 5 to 35 seconds, because it is written in full and checked before any of it is shown. Each handbook search or lookup adds a model call.
 - `chat.max_output_tokens` includes the model's own reasoning, which can take several hundred tokens before the answer starts. Set too low, answers stop in the middle of a sentence.
 
@@ -613,7 +648,7 @@ Every message is one trace named `chat_turn`, tagged `chat` and with the role, i
 
 | Run | What it shows |
 |---|---|
-| `chat_turn` | The question, the role, the answer language and who is selected; the final answer, its status and whether the coach was alerted |
+| `chat_turn` | The question, the role, the answer language, the user's date and who is selected; the final answer, its status and whether the coach was alerted |
 | `agent` | The model's steps: `think` (a model call), `look_up` (each tool with what it returned, including a request that was sent or answered), `think` again |
 | `agent_recheck` | Only when an answer said something was logged or sent and no tool had done it: the model's second go |
 | `prism_injury_check` → `sarvam_prism` | For a customer who has a coach: Prism's probability that the message reports an injury |

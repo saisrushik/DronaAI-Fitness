@@ -31,10 +31,18 @@ class Translator(Protocol):
 
 class SarvamTranslator:
     def __init__(
-        self, api_key: str, *, model: str, timeout_seconds: float, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        api_key: str,
+        *,
+        model: str,
+        speaks_as: str,
+        timeout_seconds: float,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._headers = {"api-subscription-key": api_key}
         self._model = model
+        # "Male" or "Female": the form of "I" in languages that mark it, such as Hindi.
+        self._speaker_gender = "Male" if speaks_as == "man" else "Female"
         self._timeout = timeout_seconds
         self._transport = transport  # tests pass a fake one
 
@@ -44,6 +52,7 @@ class SarvamTranslator:
             "source_language_code": source,
             "target_language_code": target,
             "model": self._model,
+            "speaker_gender": self._speaker_gender,
         }
         try:
             async with httpx.AsyncClient(
@@ -68,7 +77,9 @@ def get_translator() -> Translator | None:
     if not key:
         return None
     settings = params.translation
-    return SarvamTranslator(key, model=settings.model, timeout_seconds=settings.timeout_seconds)
+    return SarvamTranslator(
+        key, model=settings.model, speaks_as=params.chat.speaks_as, timeout_seconds=settings.timeout_seconds
+    )
 
 
 def _cut(line: str, limit: int) -> list[str]:

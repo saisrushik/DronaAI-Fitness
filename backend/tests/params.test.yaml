@@ -63,10 +63,11 @@ plans:
 
 # Chat assistant.
 chat:
-  # Released prompts are never edited. Add chat_customer_v6.md and change the version here.
+  # Released prompts are never edited. Add chat_customer_v7.md and change the version here.
   prompt_versions:
-    customer: v5
-    coach: v5
+    customer: v6
+    coach: v6
+  speaks_as: man
 
   # A little more varied than plan drafts, which use llm.temperature.
   temperature: 0.4
@@ -132,6 +133,31 @@ translation:
   # One call takes at most 2000 characters with this model. Longer answers are sent in pieces.
   max_chars_per_call: 1800
   timeout_seconds: 30
+
+# Voice in the chat. Audio is passed to Sarvam and back; the app does not store it.
+speech:
+  # Speech to text: the microphone. Saaras works out which language was spoken; the answer
+  # is then written in that language. One recording is at most 30 seconds (Sarvam's limit).
+  stt_model: saaras:v4
+  max_audio_mb: 5
+  # Below this confidence in the language that was spoken, the answer language stays as it was.
+  min_language_confidence: 0.6
+  remove_fillers: true
+  # Text to speech: read aloud. Bulbul speaks 11 of the languages (see app/ai/speech.py).
+  tts_model: bulbul:v4-flash
+  tts_voice: girish_hi_devotional
+  # 1.0 is normal speed.
+  tts_pace: 0.9
+  tts_temperature: 0.4
+  # An answer is read aloud in parts, cut at line and sentence ends. Bulbul needs about 3
+  # seconds plus a second for every 200 characters, so the first part is short (the sound
+  # starts after about 4 seconds) and the later parts are made while an earlier one plays.
+  # One call takes at most 2500 characters.
+  tts_first_part_chars: 150
+  tts_chars_per_part: 300
+  # What is read aloud of one answer, at most.
+  tts_max_chars: 9600
+  timeout_seconds: 45
 
 evals:
   tracking_name: drona-eval-test

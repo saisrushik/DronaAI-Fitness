@@ -14,6 +14,7 @@ from app.ai.documents import analysis
 from app.ai.documents.reader import DocumentError
 from app.ai.params import params
 from app.api.deps import get_current_customer, get_current_user
+from app.api.uploads import read_body
 from app.core.rate_limit import DOCUMENT_LIMIT, limiter
 from app.db.models import Customer, MedicalDocument, User
 from app.db.session import get_db
@@ -26,20 +27,6 @@ router = APIRouter(prefix="/medical-documents", tags=["medical documents"])
 
 def max_upload_bytes() -> int:
     return params.documents.max_file_mb * 1024 * 1024
-
-
-async def _file(request: Request) -> bytes:
-    """The uploaded file. Stops reading as soon as it is over the limit, whatever the
-    request said about its own size."""
-    limit = max_upload_bytes()
-    received = bytearray()
-    async for chunk in request.stream():
-        received += chunk
-        if len(received) > limit:
-            raise HTTPException(413, f"The file is larger than {params.documents.max_file_mb} MB.")
-    if not received:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No file was sent.")
-    return bytes(received)
 
 
 @router.get("", response_model=list[MedicalDocumentResponse])
@@ -62,7 +49,8 @@ async def upload_medical_document(
     reason = analysis.unavailable_reason()
     if reason:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, reason)
-    content = await _file(request)
+    too_large = f"The file is larger than {params.documents.max_file_mb} MB."
+    content = await read_body(request, max_upload_bytes(), too_large)
     try:
         return await medical_history.add_document(db, user, customer, name, content, source)
     except DocumentError as error:

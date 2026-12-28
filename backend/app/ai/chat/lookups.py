@@ -24,6 +24,7 @@ from app.db.models import (
     WorkoutDietPlan,
 )
 from app.services.customer_requests import LABELS
+from app.services.food_catalog import WEEKDAYS
 from app.services.metrics import metrics_for
 
 NO_COACH = "This customer has no coach at the moment."
@@ -39,6 +40,8 @@ _EXPLANATIONS = (
     ("Cool-down", "cool_down"),
     ("Progression", "progression"),
 )
+# What holds for every session, so it is given with one day of the plan as well.
+_FOR_EACH_SESSION = ("warm_up", "cool_down")
 
 
 def profile_text(customer: Customer) -> str:
@@ -119,26 +122,67 @@ async def latest_plan(
     )
 
 
+def _explanations(content: dict, keys: tuple[str, ...] | None = None) -> list[str]:
+    return [
+        f"{label}: {content[key]}"
+        for label, key in _EXPLANATIONS
+        if content.get(key) and (keys is None or key in keys)
+    ]
+
+
+def _session_lines(session: dict) -> list[str]:
+    exercises = "; ".join(
+        f"{e['name']} {e['sets']} x {e['reps']}" + (f" ({e['note']})" if e.get("note") else "")
+        for e in session.get("exercises", [])
+    )
+    lines = [f"{session['day']} ({session.get('focus', '')}): {exercises}"]
+    if session.get("rationale"):
+        lines.append(f"  Why: {session['rationale']}")
+    return lines
+
+
 def _workout_text(content: dict) -> str:
-    lines = [f"{label}: {content[key]}" for label, key in _EXPLANATIONS if content.get(key)]
-    for day in content.get("days", []):
-        exercises = "; ".join(
-            f"{e['name']} {e['sets']} x {e['reps']}" + (f" ({e['note']})" if e.get("note") else "")
-            for e in day.get("exercises", [])
-        )
-        lines.append(f"{day['day']} ({day.get('focus', '')}): {exercises}")
-        if day.get("rationale"):
-            lines.append(f"  Why: {day['rationale']}")
+    lines = _explanations(content)
+    for session in content.get("days", []):
+        lines += _session_lines(session)
     if content.get("notes"):
         lines.append(f"Notes: {content['notes']}")
     return "\n".join(lines)
 
 
-def _diet_text(content: dict) -> str:
-    targets, average = content["targets"], content.get("daily_average", {})
-    lines = [
+def _workout_day_text(content: dict, day: str) -> str:
+    """One day of the workout plan: its session, or that it is a rest day."""
+    sessions = content.get("days", [])
+    session = next((s for s in sessions if s["day"] == day), None)
+    if session is None:
+        training = ", ".join(s["day"] for s in sessions)
+        return f"{day} is a rest day: the plan has no session on it. Its training days are {training}."
+    return "\n".join(
+        [f"The session on {day} only:", *_session_lines(session), *_explanations(content, _FOR_EACH_SESSION)]
+    )
+
+
+def _target_line(content: dict) -> str:
+    targets = content["targets"]
+    return (
         f"Daily target: {targets['target_calories']} kcal, {targets['protein_g']} g protein, "
-        f"{targets['carbs_g']} g carbohydrate, {targets['fat_g']} g fat.",
+        f"{targets['carbs_g']} g carbohydrate, {targets['fat_g']} g fat."
+    )
+
+
+def _meal_lines(day: dict) -> list[str]:
+    lines = [f"{day['day']}:"]
+    for meal in day.get("sessions", []):
+        foods = ", ".join(f"{item['name']} {item['quantity']}" for item in meal.get("items", []))
+        name = f"{meal['name']} ({meal['option']})" if meal.get("option") else meal["name"]
+        lines.append(f"  {name}: {foods} [{meal.get('totals', {}).get('calories', '?')} kcal]")
+    return lines
+
+
+def _diet_text(content: dict) -> str:
+    average = content.get("daily_average", {})
+    lines = [
+        _target_line(content),
         f"The menu averages {average.get('calories', '?')} kcal and "
         f"{average.get('protein_g', '?')} g protein a day.",
     ]
@@ -146,23 +190,39 @@ def _diet_text(content: dict) -> str:
         if content.get(key):
             lines.append(f"{label}: {content[key]}")
     for day in content.get("days", []):
-        lines.append(f"{day['day']}:")
-        for meal in day.get("sessions", []):
-            foods = ", ".join(f"{item['name']} {item['quantity']}" for item in meal.get("items", []))
-            name = f"{meal['name']} ({meal['option']})" if meal.get("option") else meal["name"]
-            lines.append(f"  {name}: {foods} [{meal.get('totals', {}).get('calories', '?')} kcal]")
+        lines += _meal_lines(day)
     if content.get("notes"):
         lines.append(f"Notes: {content['notes']}")
     return "\n".join(lines)
 
 
-def plan_text(plan: WorkoutDietPlan) -> str:
-    body = _workout_text(plan.content) if plan.plan_type == "workout" else _diet_text(plan.content)
+def _diet_day_text(content: dict, day: str) -> str:
+    """One day of the diet plan: its meals, under the daily target."""
+    meals = next((d for d in content.get("days", []) if d["day"] == day), None)
+    if meals is None:
+        return f"{_target_line(content)}\nThe plan has no meals for {day}."
+    return "\n".join([_target_line(content), "The meals of this one day only:", *_meal_lines(meals)])
+
+
+def plan_text(plan: WorkoutDietPlan, day: str | None = None) -> str:
+    """The plan in words: all of it, or one weekday of it."""
+    content, workout = plan.content, plan.plan_type == "workout"
+    if day is None:
+        body = _workout_text(content) if workout else _diet_text(content)
+    elif not any(entry.get("day") in WEEKDAYS for entry in content.get("days", [])):
+        # A coach can rename the days of a plan ("Day 1"). It cannot be cut by weekday then.
+        whole = _workout_text(content) if workout else _diet_text(content)
+        body = f"This plan does not name its days by weekday, so all of it is given.\n{whole}"
+    else:
+        body = _workout_day_text(content, day) if workout else _diet_day_text(content, day)
     return f"{plan.title}\n{body}"
 
 
-async def customer_plan_text(db: AsyncSession, customer: Customer, plan_type: str) -> str:
-    """The customer's own view: a plan's contents are released only once they accept it."""
+async def customer_plan_text(
+    db: AsyncSession, customer: Customer, plan_type: str, day: str | None = None
+) -> str:
+    """The customer's own view: a plan's contents are released only once they accept it.
+    With a weekday, only that day of the plan."""
     plan = await latest_plan(db, customer.id, plan_type)
     if plan is None:
         return f"No {plan_type} plan has been sent yet. The coach creates and sends it."
@@ -171,11 +231,14 @@ async def customer_plan_text(db: AsyncSession, customer: Customer, plan_type: st
             f"A {plan_type} plan is waiting to be accepted on the {plan_type} plan page. "
             "Its contents are shown after it is accepted."
         )
-    return plan_text(plan)
+    return plan_text(plan, day)
 
 
-async def coach_plan_text(db: AsyncSession, customer: Customer, plan_type: str) -> str:
-    """The coach's view of a customer's plan, with a note when a newer draft is waiting."""
+async def coach_plan_text(
+    db: AsyncSession, customer: Customer, plan_type: str, day: str | None = None
+) -> str:
+    """The coach's view of a customer's plan, with a note when a newer draft is waiting.
+    With a weekday, only that day of the plan."""
     plan = await latest_plan(db, customer.id, plan_type)
     draft = await latest_plan(db, customer.id, plan_type, status="draft")
     parts = []
@@ -183,7 +246,7 @@ async def coach_plan_text(db: AsyncSession, customer: Customer, plan_type: str) 
         parts.append(f"No {plan_type} plan has been sent to this customer yet.")
     else:
         accepted = "accepted by the customer" if plan.approved_at else "not yet accepted by the customer"
-        parts.append(f"Current {plan_type} plan ({accepted}):\n{plan_text(plan)}")
+        parts.append(f"Current {plan_type} plan ({accepted}):\n{plan_text(plan, day)}")
     if draft is not None:
         parts.append(f"There is also a {plan_type} draft waiting for the coach to review and send.")
     return "\n\n".join(parts)

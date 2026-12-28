@@ -1,7 +1,7 @@
 """Request and response shapes of the chat assistant API."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -74,6 +74,8 @@ class SendMessage(_Trimmed):
     language: str | None = None
     # A medical document of the customer's own, uploaded just before, sent with the message.
     document_id: uuid.UUID | None = None
+    # The calendar date where the user is, so "today" and "tomorrow" can be answered.
+    today: date | None = None
 
     @field_validator("language")
     @classmethod
@@ -98,3 +100,36 @@ class TranslateMessage(BaseModel):
 class TranslationResponse(BaseModel):
     language: str
     text: str
+
+
+class SpeakMessage(BaseModel):
+    # The language the answer is shown in: its own, or one it was translated into.
+    language: str
+    # An answer is read aloud in parts. This is the part asked for, from 0.
+    part: int = Field(default=0, ge=0, le=200)
+
+    @field_validator("language")
+    @classmethod
+    def _known_language(cls, value: str) -> str:
+        if value not in LANGUAGES:
+            raise ValueError("That language is not supported")
+        return value
+
+
+class SpokenPart(BaseModel):
+    """One part of an answer read aloud."""
+
+    part: int
+    # How many parts the answer has in this language.
+    parts: int
+    # MP3, base64-encoded.
+    audio: str
+
+
+class Transcript(BaseModel):
+    """What was said in a voice recording."""
+
+    text: str
+    # The code of the language that was spoken, to answer in. None when it could not be
+    # told: the answer language then stays as it was.
+    language: str | None

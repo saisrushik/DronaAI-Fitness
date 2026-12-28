@@ -189,6 +189,8 @@ interface NewMessage {
   language: string | null;
   /** A medical document the customer uploaded just before, sent with the message. */
   document_id?: string;
+  /** The user's own date, as "2025-03-14", so "tomorrow" means their tomorrow. */
+  today: string;
 }
 
 /**

@@ -51,6 +51,18 @@ export class ApiError extends Error {
   }
 }
 
+/** What to tell the user about a failed call: the server's own message when there is one. */
+export function errorMessage(
+  error: unknown,
+  fallback = "Something went wrong. Please try again.",
+): string {
+  // fetch() fails with a TypeError when the server cannot be reached.
+  if (error instanceof TypeError) {
+    return "Could not reach the server. Check your connection and try again.";
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 /** Sends a request, renews the session once on a 401, and throws for any failed response. */
 async function sendRequest(path: string, options: RequestInit = {}): Promise<Response> {
   const send = () =>

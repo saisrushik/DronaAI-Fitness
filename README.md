@@ -121,8 +121,8 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 
 - **An agent, not a prompt full of data:** the model is told only the user's first name. It calls tools to read the profile, the plans, recent progress, the coach, and the coach-approved handbooks, and each tool can read only what that user may see.
 - **Mentions:** a coach types `@` to choose one of their own customers and ask about them; a customer types `@` to ask about their coach. The conversation remembers who it is about, so a follow-up such as "and his diet plan?" needs no second mention.
-- **Answer language:** answers are in English whatever language the question is in. Typing `#` and a language (`#hindi`) switches the session to one of the 23 languages Sarvam supports.
-- **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
+- **Answer language:** answers are in English unless another language is chosen. Typing `#` and a language (`#hindi`), or speaking in a language, switches the chat to one of the 23 languages Sarvam supports. An answer is written in one language and one script.
+- **Safety:** a message that describes a possible emergency gets urgent-care advice from code, with no model involved; a message in another language is put into English first so the same screen reads it. Every other answer is checked by **Sarvam Prism** before the user sees any of it; a flagged answer is replaced. The assistant does not diagnose, advise on medicines or change a plan.
 - **Streaming:** the checked answer is streamed to the page, which shows what the assistant is doing while it works. An answer can be stopped.
 - **Sessions:** conversations are kept in a separate `chat` database schema. Each user sees their own sessions, can switch between them, rename and delete them. A new question is sent with the earlier messages of the same session.
 - **Health metrics and measurements:** a customer can ask for their health metrics (BMI, calorie and macro targets, body fat and the other calculators) and can have a measurement logged ("log my weight, 84 kg"). Units are converted in code, and a number far from the last one is read back before it is saved.
@@ -131,7 +131,10 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 - **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
 - **Medical documents:** a customer attaches a medical report, a scan report or a prescription (PDF, PNG or JPG) in the chat or on the profile. **Sarvam Document AI** reads it and Sarvam's model analyses it; only the analysis is kept, as the customer's medical history. The customer can ask about it over several messages, their coach sees it, and it is used when plans are drafted. Body areas a document says to protect are left out of workout plans by code, not left to the model. The customer can delete a document at any time. See [AI_SETUP.md](AI_SETUP.md), section 13, and the samples in [test_documents](test_documents/README.md).
 - **Translation:** any answer can be translated with **Sarvam Translate** into any supported language except the one it is already in.
-- **Not connected yet:** the microphone (Sarvam Saaras) and read-aloud (Sarvam Bulbul) buttons are in place and say so when hovered, but no Sarvam model is called for them.
+- **Voice input:** the microphone records until the user stops speaking (30 seconds at most); **Sarvam Saaras** turns it into text in the message box and tells which language was spoken, and the answer comes in that language. Filler words ("um", a leading "So,") are taken out. The recording is not stored.
+- **Read aloud:** **Sarvam Bulbul** reads an answer in the language it is shown in (its own, or the one it was translated into), in short parts so the sound starts within a few seconds. Available in 11 of the languages. The voice is that of Drona, an elderly teacher: deep, steady and unhurried.
+- **Today and tomorrow:** the assistant knows the user's date, so "what is my workout tomorrow?" is answered for that one day, and a day without a session is a rest day.
+- **Drona:** the assistant is shown as an Indian sage beside each answer.
 
 ---
 
@@ -143,7 +146,7 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
-| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation), Sarvam Document AI (medical documents), Sarvam Translate (chat answers) |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation), Sarvam Document AI (medical documents), Sarvam Translate (chat answers), Sarvam Saaras (voice input), Sarvam Bulbul (read aloud) |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -244,6 +247,8 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | GET, POST | `/medical-documents` | Customer — medical history / upload a document (the file is the request body) |
 | DELETE | `/medical-documents/{id}` | Customer — delete a document from the medical history |
 | POST | `/chat/messages/{id}/translate` | Translate an answer into another language |
+| POST | `/chat/messages/{id}/speech` | One part of an answer read aloud (MP3) |
+| POST | `/chat/transcribe` | A voice recording (the request body) turned into text, with the language spoken |
 | GET | `/progress` | Customer — daily check-ins |
 | PUT | `/progress/{date}` | Customer — save a day's check-in |
 | POST | `/progress/{date}/exercises` | Customer — tick a planned exercise on or off |
@@ -346,7 +351,6 @@ npm run build
 
 Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS_REQUIREMENTS.md) for the status of each requirement and [leftover_work.md](leftover_work.md) for what's left). Still to come:
 
-- Voice in the chat assistant (Sarvam speech to text and text to speech)
 - Indian food database
 - NeMo Guardrails
 - Check-in and weigh-in reminders (FR-5.9) and workout progression from logged performance (FR-5.8)

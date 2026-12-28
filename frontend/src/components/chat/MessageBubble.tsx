@@ -1,10 +1,11 @@
 import { DEFAULT_LANGUAGE, isStored, type ChatMessage } from "../../lib/chat";
 import { PaperclipIcon } from "../icons";
-import Tooltip from "../Tooltip";
-import { SpeakerIcon } from "./icons";
+import DronaAvatar from "./DronaAvatar";
 import { languageName } from "./languages";
+import ReadAloudButton from "./ReadAloudButton";
 import TranslateMenu from "./TranslateMenu";
 import { useMessageTranslation } from "./useMessageTranslation";
+import { useReadAloud } from "./useReadAloud";
 
 const BUBBLE = "w-fit max-w-full whitespace-pre-wrap break-words rounded-2xl px-4 py-2 text-sm";
 const ASSISTANT_BUBBLE = `${BUBBLE} rounded-tl-sm bg-slate-100`;
@@ -13,6 +14,8 @@ const USER_BUBBLE = `${BUBBLE} rounded-tr-sm bg-indigo-600 text-white`;
 
 // The column a bubble sits in. It caps the width and holds anything shown under the bubble.
 const COLUMN = "flex min-w-0 max-w-[85%] flex-col sm:max-w-xl";
+// An answer: the assistant's face, then the column with the bubble.
+const ANSWER_ROW = "flex items-start justify-start gap-2";
 
 function StoppedLabel() {
   return <span className="text-xs text-slate-500">Stopped</span>;
@@ -20,33 +23,31 @@ function StoppedLabel() {
 
 function AssistantMessage({ message }: { message: ChatMessage }) {
   const translation = useMessageTranslation(message);
+  const reading = useReadAloud(message.id, translation.shownIn);
   const translatedTo = translation.language && languageName(translation.language);
 
   return (
-    <div className="flex justify-start">
+    <div className={ANSWER_ROW}>
+      <DronaAvatar />
       <div className={COLUMN}>
         <p className={message.status === "blocked" ? BLOCKED_BUBBLE : ASSISTANT_BUBBLE}>
           {translation.text}
         </p>
         <div className="mt-1 flex items-center gap-1">
-          {/* Not connected yet. `aria-disabled` keeps it reachable, so the tooltip can explain why. */}
-          <Tooltip text="Read aloud will be added in the next phase, with Sarvam Bulbul (text to speech).">
-            <button
-              type="button"
-              aria-disabled="true"
-              aria-label="Read aloud"
-              className="grid h-8 w-8 cursor-not-allowed place-items-center rounded-lg text-slate-300"
-            >
-              <SpeakerIcon className="h-4 w-4" />
-            </button>
-          </Tooltip>
-          {/* The server can only translate an answer it has stored. */}
+          {/* The server can only read aloud and translate an answer it has stored. */}
           {isStored(message) && (
-            <TranslateMenu
-              own={message.language ?? DEFAULT_LANGUAGE}
-              selected={translation.showOriginal ? null : translation.language}
-              onSelect={(code) => void translation.translate(code)}
-            />
+            <>
+              <ReadAloudButton
+                language={translation.shownIn}
+                state={reading.state}
+                onToggle={reading.toggle}
+              />
+              <TranslateMenu
+                own={message.language ?? DEFAULT_LANGUAGE}
+                selected={translation.showOriginal ? null : translation.language}
+                onSelect={(code) => void translation.translate(code)}
+              />
+            </>
           )}
           {message.status === "stopped" && <StoppedLabel />}
           {translation.translating && (
@@ -54,10 +55,15 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
               Translating…
             </span>
           )}
+          {reading.state === "loading" && (
+            <span role="status" className="text-xs text-slate-500">
+              Preparing audio…
+            </span>
+          )}
         </div>
-        {translation.error && (
+        {(translation.error || reading.error) && (
           <p role="alert" className="mt-1 text-xs text-red-600">
-            {translation.error}
+            {translation.error || reading.error}
           </p>
         )}
         {translatedTo && (
@@ -106,7 +112,8 @@ export default function MessageBubble({ message }: { message: ChatMessage }) {
 /** The answer while it is still being written. */
 export function GrowingAnswer({ text }: { text: string }) {
   return (
-    <div className="flex justify-start">
+    <div className={ANSWER_ROW}>
+      <DronaAvatar />
       <div className={COLUMN}>
         <p className={ASSISTANT_BUBBLE}>{text}</p>
       </div>

@@ -151,6 +151,8 @@ class ChatSafetyParams(_Section):
 
 class ChatParams(_Section):
     prompt_versions: dict[ChatRole, str]
+    # Whether the assistant speaks of itself as a man or a woman, in languages that mark it.
+    speaks_as: Literal["man", "woman"]
     temperature: float = Field(ge=0, le=2)
     max_output_tokens: int = Field(ge=128, le=8192)
     history_messages: int = Field(ge=0, le=100)
@@ -205,6 +207,28 @@ class TranslationParams(_Section):
     timeout_seconds: float = Field(gt=0, le=120)
 
 
+class SpeechParams(_Section):
+    """Voice in the chat: speech to text (Sarvam Saaras) and text to speech (Sarvam Bulbul)."""
+
+    stt_model: str = Field(min_length=1)
+    max_audio_mb: int = Field(ge=1, le=25)
+    # Below this confidence in the language that was spoken, the answer language is left alone.
+    min_language_confidence: float = Field(ge=0, le=1)
+    # Take filler words ("um", a leading "So,") out of what was said.
+    remove_fillers: bool
+    tts_model: str = Field(min_length=1)
+    tts_voice: str = Field(min_length=1)
+    tts_pace: float = Field(ge=0.5, le=2.0)
+    # How much the delivery varies from sentence to sentence: low is steady, high is lively.
+    tts_temperature: float = Field(ge=0.01, le=1.0)
+    # An answer is read aloud in parts (one call each): a short first part, then parts of at
+    # most this many characters. At most tts_max_chars of an answer are read in all.
+    tts_first_part_chars: int = Field(ge=20, le=2500)
+    tts_chars_per_part: int = Field(ge=20, le=2500)
+    tts_max_chars: int = Field(ge=100, le=50000)
+    timeout_seconds: float = Field(gt=0, le=120)
+
+
 class EvalTargets(_Section):
     """Scores an evaluation run must reach. Safety checks are not listed: they must be 100%."""
 
@@ -248,6 +272,7 @@ class Params(_Section):
     chat: ChatParams
     documents: DocumentParams
     translation: TranslationParams
+    speech: SpeechParams
     evals: EvalParams
 
     @model_validator(mode="after")
