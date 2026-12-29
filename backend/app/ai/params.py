@@ -278,6 +278,9 @@ class CallParams(_Section):
     call_for: list[CallReason]
     hours: CallHours
     max_per_coach_per_day: int = Field(ge=1, le=100)
+    # A call that was not answered, or met a busy line, is tried once more after this long.
+    retry_unanswered: bool
+    retry_after_seconds: float = Field(ge=0, le=600)
     # Seconds Sarvam may take to accept a call. The call itself is not waited for.
     timeout_seconds: float = Field(gt=0, le=60)
     # The language the agent starts in. It goes on in the language it is answered in.

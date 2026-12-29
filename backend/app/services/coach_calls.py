@@ -6,9 +6,10 @@ emergency, the request this raises is also phoned to the coach by a voice agent
 the customer, and asks for a reply. A reply the coach confirms on the call becomes the
 coach's answer on the request, exactly as if they had typed it.
 
-A coach is phoned only if they gave a number and agreed to calls, inside the calling hours,
-and once for a request. Each call, and each call that was not placed, is one `CoachCall`
-row. What was said on a call is not stored.
+A coach is phoned only if they gave a number and agreed to calls, and inside the calling
+hours. A request is phoned about once, and once more if the first call was not answered
+(`call_again`). Each call, and each call that was not placed, is one `CoachCall` row. What
+was said on a call is not stored.
 
 Sarvam posts the result when a call is over (`record_result`). If that never arrives, for
 example because this API was asleep or being deployed just then, the result is asked for
@@ -28,7 +29,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import voice_calls
 from app.ai.chat.days import INDIA
 from app.ai.params import params
-from app.ai.voice_calls import ENDED, CallResult
+from app.ai.tracing import sarvam_call
+from app.ai.voice_calls import ENDED, CallPlacer, CallResult
 from app.db.models import Coach, CoachCall, Customer, CustomerRequest, Notification, User
 from app.services import customer_requests as requests
 from app.services.customer_requests import MAX_NOTICE
@@ -51,6 +53,8 @@ _COACH_NOTE_CHARS = 500  # customer_requests.coach_note holds this many characte
 # Sarvam is asked. A call older than the second is left as it is.
 _RESULT_DUE = timedelta(minutes=2)
 _NO_LONGER_ASKED = timedelta(days=1)
+# How a call ends when nobody picked up. These are tried once more.
+_UNANSWERED = ("no_answer", "busy")
 
 
 def _now() -> datetime:
@@ -125,10 +129,40 @@ async def call_coach(db: AsyncSession, request_id: uuid.UUID, reason: str) -> Co
     # Read as they are in this session: reloading them here would undo what the caller,
     # in the middle of a chat turn, has loaded on the customer and the user.
     request = await db.get(CustomerRequest, request_id)
-    if request is None or request.coach_id is None:
+    if request is None or request.coach_id is None or await _calls_about(db, request_id):
         return None
-    if await db.scalar(select(CoachCall.id).where(CoachCall.request_id == request_id).limit(1)):
+    return await _phone(db, placer, request, reason, first=True)
+
+
+async def call_again(db: AsyncSession, call_id: uuid.UUID) -> CoachCall | None:
+    """Phones the coach a second time about a request whose first call was not answered.
+
+    None when it is no longer wanted: the request was answered in the app meanwhile or left
+    this coach, it was already tried twice, or the coach cannot be phoned now (the calling
+    hours have ended, the day's limit is reached, they turned calls off). Never raises.
+    """
+    placer = voice_calls.get_call_placer() if params.calls.enabled else None
+    first = await db.get(CoachCall, call_id)
+    if placer is None or first is None or first.status not in _UNANSWERED:
         return None
+    request = await db.get(CustomerRequest, first.request_id)
+    if request is None or request.status != "pending" or request.coach_id != first.coach_id:
+        return None
+    if await _calls_about(db, request.id) != 1:
+        return None
+    return await _phone(db, placer, request, first.reason, first=False)
+
+
+async def _calls_about(db: AsyncSession, request_id: uuid.UUID) -> int:
+    count = await db.scalar(select(func.count()).select_from(CoachCall).where(CoachCall.request_id == request_id))
+    return count or 0
+
+
+async def _phone(
+    db: AsyncSession, placer: CallPlacer, request: CustomerRequest, reason: str, first: bool
+) -> CoachCall | None:
+    """Places one call about the request and records it. When the coach cannot be phoned
+    now, the reason is recorded for a first call; a second one is simply not made."""
     coach = await db.get(Coach, request.coach_id)
     coach_user = await db.get(User, coach.user_id)
     customer_user = await db.scalar(
@@ -139,6 +173,8 @@ async def call_coach(db: AsyncSession, request_id: uuid.UUID, reason: str) -> Co
         request_id=request.id, customer_id=request.customer_id, coach_id=coach.id, reason=reason, status="placed"
     )
     call.note = _why_not(coach, await _placed_today(db, coach.id))
+    if call.note and not first:
+        return None
     if call.note:
         call.status = "not_placed"
         db.add(call)
@@ -153,7 +189,7 @@ async def call_coach(db: AsyncSession, request_id: uuid.UUID, reason: str) -> Co
     db.add(call)
     await db.commit()
     try:
-        call.attempt_id = await placer.place(number, told, {"call_id": str(call.id), "token": token})
+        call.attempt_id = await voice_calls.place_call(placer, number, told, {"call_id": str(call.id), "token": token})
     except voice_calls.CallError as problem:
         call.status, call.note, call.ended_at = "failed", str(problem)[:200], _now()
     except Exception:  # noqa: BLE001 - the request stands whatever happens to the call
@@ -191,19 +227,48 @@ def _confirmed_reply(variables: dict) -> str:
     return _cut(str(variables.get("coach_reply") or ""), _COACH_NOTE_CHARS)
 
 
-async def record_result(db: AsyncSession, call: CoachCall, result: CallResult) -> None:
+def _how_it_ended(inputs: dict) -> dict:
+    """What a trace shows of a call's result: not who it was about, nor what was said."""
+    call, result = inputs.get("call"), inputs.get("result")
+    return {
+        "reason": getattr(call, "reason", None),
+        "status": getattr(result, "status", None),
+        "seconds": getattr(result, "duration", None),
+        "reply_confirmed": bool(_confirmed_reply(getattr(result, "variables", None) or {})),
+    }
+
+
+def _what_follows(again: bool) -> dict:
+    return {"phone_again": again}
+
+
+@sarvam_call(
+    "sarvam_voice_agent_result",
+    "voice_agents",
+    run_type="tool",
+    process_inputs=_how_it_ended,
+    process_outputs=_what_follows,
+)
+async def record_result(db: AsyncSession, call: CoachCall, result: CallResult) -> bool:
     """Records how the call ended. A reply the coach confirmed is sent to the customer as
-    the coach's answer. Sarvam may deliver a result twice: the second time changes nothing."""
+    the coach's answer. Sarvam may deliver a result twice: the second time changes nothing.
+
+    True when the coach did not pick up and is to be phoned once more (`call_again`).
+    """
     if call.ended_at is not None:
-        return
+        return False
     call.status = result.status if result.status in ENDED else "failed"
     call.duration_seconds = result.duration
     call.ended_at = _now()
+    again = False
     if call.status == "failed":
         call.note = _cut(result.failure_reason or "The call failed.", 200)
     elif call.status == "connected":
         await _pass_on_reply(db, call, result.variables)
+    elif params.calls.retry_unanswered:
+        again = await _calls_about(db, call.request_id) == 1
     await db.commit()
+    return again
 
 
 async def catch_up(db: AsyncSession, coach: Coach | None, customer: Customer | None) -> None:
@@ -236,10 +301,11 @@ async def catch_up(db: AsyncSession, coach: Coach | None, customer: Customer | N
         return
     try:
         first = min(call.created_at for call in waiting) - timedelta(minutes=5)
-        ended = {result.attempt_id: result for result in await placer.ended_since(first)}
+        ended = {result.attempt_id: result for result in await voice_calls.ended_calls(placer, first)}
         for call in waiting:
-            if call.attempt_id in ended:
-                await record_result(db, call, ended[call.attempt_id])
+            # The minute to wait has long passed, so an unanswered call is tried again at once.
+            if call.attempt_id in ended and await record_result(db, call, ended[call.attempt_id]):
+                await call_again(db, call.id)
     except Exception as problem:  # noqa: BLE001 - the page must still open
         logger.warning("Calls could not be caught up on: %s", type(problem).__name__)
         await db.rollback()

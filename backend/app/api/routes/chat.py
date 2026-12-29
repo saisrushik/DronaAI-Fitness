@@ -234,7 +234,7 @@ async def transcribe(request: Request, user: User = Depends(get_current_user)) -
     if kind is None:
         raise HTTPException(415, "This recording is in a format that cannot be used.")
     try:
-        heard = await listener.transcribe(audio, kind)
+        heard = await speech.listen(listener, audio, kind)
     except speech.SpeechError as problem:
         raise HTTPException(problem.status_code, str(problem)) from problem
     text = speech.without_fillers(heard.text) if params.speech.remove_fillers else heard.text
@@ -269,7 +269,7 @@ async def speak_message(
     if body.part >= len(parts):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "There is nothing more to read aloud.")
     try:
-        audio = await speaker.speak(parts[body.part], body.language)
+        audio = await speech.say(speaker, parts[body.part], body.language)
     except speech.SpeechError as problem:
         raise HTTPException(problem.status_code, str(problem)) from problem
     return SpokenPart(part=body.part, parts=len(parts), audio=base64.b64encode(audio).decode())

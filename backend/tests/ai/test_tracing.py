@@ -5,6 +5,7 @@ import urllib.request
 from types import SimpleNamespace
 
 import pytest
+from langsmith import utils as langsmith_utils
 
 from app.ai import tracing
 from app.ai.config import AISettings
@@ -57,3 +58,27 @@ def test_mlflow_is_skipped_at_once_when_its_server_is_not_running(monkeypatch) -
     monkeypatch.setattr(tracing, "_configured", False)
     tracing.configure_tracing(AISettings(_env_file=None, MLFLOW_TRACKING_URI=nothing_listens_here))
     assert connections == []  # MLflow was never asked to connect
+
+
+def test_tracing_comes_on_even_if_something_asked_before_the_settings_were_applied(monkeypatch) -> None:
+    """LangSmith remembers the first answer it reads from the environment. The keys are in
+    `.env`, not in the environment, so that first answer is "off"."""
+    names = ("LANGSMITH_TRACING", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT", "LANGCHAIN_TRACING_V2")
+    kept = {name: os.environ.get(name) for name in names}
+    try:
+        for name in names:
+            os.environ.pop(name, None)
+        langsmith_utils.get_env_var.cache_clear()
+        assert not langsmith_utils.tracing_is_enabled()  # asked too early, and remembered
+
+        monkeypatch.setattr(tracing, "_configured", False)
+        tracing.configure_tracing(
+            AISettings(_env_file=None, LANGSMITH_TRACING=True, LANGSMITH_API_KEY="a-key", LANGSMITH_PROJECT="drona-test")
+        )
+        assert langsmith_utils.tracing_is_enabled()
+    finally:
+        for name, value in kept.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+        langsmith_utils.get_env_var.cache_clear()

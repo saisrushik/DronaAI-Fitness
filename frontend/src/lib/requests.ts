@@ -12,6 +12,8 @@ export interface RequestCall {
   /** Why the call was not placed or failed, or something more about it. A full sentence. */
   note: string;
   at: string;
+  /** How many times the coach was phoned about the request: 2 after a second try. */
+  attempts: number;
 }
 
 export interface RequestedMeal {

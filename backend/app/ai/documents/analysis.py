@@ -1,8 +1,13 @@
 """Turns the text of a medical document into the analysis the app keeps.
 
-The text is read by one provider only (see `documents.analysis_providers` in params.yaml)
-and is not traced. What comes back has no place for a name or a number that identifies
-the person; names are taken out once more before it is stored.
+The text is read by one provider only (see `documents.analysis_providers` in params.yaml).
+What comes back has no place for a name or a number that identifies the person; names are
+taken out once more before it is stored.
+
+Each document is a run in LangSmith, `medical_document`, with the reading
+(`sarvam_document_ai`) and the analysis (`sarvam_document_analysis`) inside it. A trace
+shows sizes, counts and how long each step took. The file, its name, the text read from
+it and what the analysis says are never copied there.
 """
 
 import re
@@ -14,12 +19,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.ai import prompts
 from app.ai.config import ai_settings
-from app.ai.documents.reader import DocumentError, DocumentReader, SarvamDocumentReader
+from app.ai.documents.reader import DocumentError, DocumentReader, ReadDocument, SarvamDocumentReader
 from app.ai.documents.redact import redact
 from app.ai.gateway.errors import AllProvidersFailed
 from app.ai.gateway.providers import build_providers
 from app.ai.gateway.router import LLMGateway
 from app.ai.params import params
+from app.ai.tracing import sarvam_call
 from app.services.plan_generator import CONDITION_LABELS, INJURY_EXCLUSIONS
 
 # Less text than this is a blank page, a photo of something else, or a failed scan.
@@ -239,6 +245,58 @@ async def _analysed(gateway: LLMGateway, messages: list[BaseMessage]) -> ReportA
     return corrected if corrected.is_medical_document else analysis
 
 
+# --- What a trace shows: sizes and counts, never the document ---
+
+
+def _the_file(inputs: dict) -> dict:
+    return {"file_type": inputs.get("file_type"), "file_bytes": len(inputs.get("content") or b"")}
+
+
+def _what_was_read(read: ReadDocument) -> dict:
+    return {"pages": read.pages, "characters": len(read.text)}
+
+
+def _size_of_the_text(inputs: dict) -> dict:
+    return {"characters": sum(len(str(message.content)) for message in inputs.get("messages") or [])}
+
+
+def _counts(analysis: ReportAnalysis) -> dict:
+    return {
+        "is_medical_document": analysis.is_medical_document,
+        **{field: len(getattr(analysis, field)) for field in _MAX_ITEMS},
+    }
+
+
+def _pages_and_counts(result: tuple[dict, int]) -> dict:
+    stored, pages = result
+    return {"pages": pages, **{field: len(stored.get(field) or []) for field in _MAX_ITEMS}}
+
+
+@sarvam_call(
+    "sarvam_document_ai", "document_ai", run_type="tool", process_inputs=_the_file, process_outputs=_what_was_read
+)
+async def _read(reader: DocumentReader, name: str, content: bytes, file_type: str) -> ReadDocument:
+    return await reader.read(name, content, file_type)
+
+
+@sarvam_call(
+    "sarvam_document_analysis",
+    "llm",
+    run_type="llm",
+    metadata={"ls_provider": "sarvam"},
+    process_inputs=_size_of_the_text,
+    process_outputs=_counts,
+)
+async def _analysed_in_private(gateway: LLMGateway, messages: list[BaseMessage]) -> ReportAnalysis:
+    # The model calls inside are not traced: the text of a medical report must not be
+    # copied to the tracing service. This run stands for them.
+    with tracing_context(enabled=False):
+        return await _analysed(gateway, messages)
+
+
+@sarvam_call(
+    "medical_document", "document_ai", run_type="chain", process_inputs=_the_file, process_outputs=_pages_and_counts
+)
 async def read_and_analyse(
     name: str, content: bytes, file_type: str, names: tuple[str, ...] = ()
 ) -> tuple[dict, int]:
@@ -248,7 +306,7 @@ async def read_and_analyse(
     if reader is None or not gateway.provider_names:
         raise DocumentError(_SWITCHED_OFF, 503)
 
-    read = await reader.read(name, content, file_type)
+    read = await _read(reader, name, content, file_type)
     if len(read.text) < MIN_TEXT_CHARS:
         raise DocumentError(
             "No text could be read from this file. Upload a clear photo or scan of the report itself.", 422
@@ -256,9 +314,7 @@ async def read_and_analyse(
     text = redact(read.text, names)[: params.documents.max_text_chars]
     messages = prompts.render_version("medical_report", params.documents.prompt_version, document=text)
     try:
-        # Not traced: the text of a medical report must not be copied to the tracing service.
-        with tracing_context(enabled=False):
-            analysis = await _analysed(gateway, messages)
+        analysis = await _analysed_in_private(gateway, messages)
     except AllProvidersFailed as exc:
         raise DocumentError(
             "The document was read, but it could not be analysed just now. Please try again in a few minutes.",

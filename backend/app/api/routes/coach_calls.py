@@ -5,16 +5,21 @@ genuine is the secret that was given to Sarvam with the call, which the result c
 together with the name Sarvam gave the call. Anything else gets "not found".
 """
 
+import asyncio
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.rate_limit import CALL_RESULT_LIMIT, limiter
-from app.db.session import get_db
+from app.ai.params import params
 from app.ai.voice_calls import CallResult
+from app.core.rate_limit import CALL_RESULT_LIMIT, limiter
+from app.db.session import get_db, get_session_factory
 from app.services import coach_calls
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/coach-calls", tags=["coach calls"])
 
@@ -46,24 +51,37 @@ class CallResultPayload(BaseModel):
     webhook_config: _Webhook
 
 
+async def _phone_again_later(session_factory: async_sessionmaker[AsyncSession], call_id: uuid.UUID) -> None:
+    """The second call for one the coach did not pick up, after the wait. It runs once the
+    result has been answered, in a session of its own: the request's has been closed by then."""
+    await asyncio.sleep(params.calls.retry_after_seconds)
+    try:
+        async with session_factory() as db:
+            await coach_calls.call_again(db, call_id)
+    except Exception:  # noqa: BLE001 - nobody is waiting for this, so it is only logged
+        logger.exception("The second call to a coach could not be made")
+
+
 @router.post("/result")
 @limiter.limit(CALL_RESULT_LIMIT)
 async def call_result(
-    request: Request, payload: CallResultPayload, db: AsyncSession = Depends(get_db)
+    request: Request,
+    payload: CallResultPayload,
+    later: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> dict[str, str]:
     reference = payload.webhook_config.metadata
     call = await coach_calls.call_awaiting_result(db, reference.call_id, reference.token, payload.attempt_id)
     if call is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    await coach_calls.record_result(
-        db,
-        call,
-        CallResult(
-            attempt_id=payload.attempt_id,
-            status=payload.status,
-            duration=payload.duration,
-            failure_reason=payload.failure_reason,
-            variables=payload.final_agent_variables or {},
-        ),
+    result = CallResult(
+        attempt_id=payload.attempt_id,
+        status=payload.status,
+        duration=payload.duration,
+        failure_reason=payload.failure_reason,
+        variables=payload.final_agent_variables or {},
     )
+    if await coach_calls.record_result(db, call, result):
+        later.add_task(_phone_again_later, session_factory, call.id)
     return {"status": "ok"}

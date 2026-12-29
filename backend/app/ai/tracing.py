@@ -3,13 +3,21 @@
 Nothing here may break plan generation: a tracing problem is logged and ignored.
 """
 
+import functools
 import hashlib
 import logging
 import os
 import urllib.request
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
-from app.ai.config import AISettings
+from langsmith import traceable
+from langsmith import utils as langsmith_utils
+
+from app.ai.config import AISettings, ai_settings
+
+Call = TypeVar("Call", bound=Callable[..., Awaitable[Any]])
 
 logger = logging.getLogger(__name__)
 _configured = False
@@ -65,6 +73,11 @@ def configure_tracing(settings: AISettings) -> None:
             os.environ["LANGSMITH_ENDPOINT"] = settings.LANGSMITH_ENDPOINT
     else:
         os.environ["LANGSMITH_TRACING"] = "false"
+    # LangSmith remembers the first answer it read from the environment. If anything asked
+    # before this ran, it would go on believing that tracing is off.
+    forget = getattr(langsmith_utils.get_env_var, "cache_clear", None)
+    if forget:
+        forget()
 
     if settings.MLFLOW_TRACKING_URI and not mlflow_server_answers(settings.MLFLOW_TRACKING_URI):
         logger.warning("MLflow tracing is off: no MLflow server answers at MLFLOW_TRACKING_URI")
@@ -77,6 +90,29 @@ def configure_tracing(settings: AISettings) -> None:
             mlflow.langchain.autolog()
         except Exception as exc:  # noqa: BLE001
             logger.warning("MLflow tracing is off: %s", type(exc).__name__)
+
+
+def sarvam_call(name: str, product: str, **options: Any) -> Callable[[Call], Call]:
+    """For a function that calls a Sarvam product. Each call becomes a run in LangSmith
+    with this name, tagged "sarvam" and with the product, inside whatever run is in progress.
+
+    `options` are `traceable`'s own. What a trace shows of the inputs and the output is
+    chosen there (`process_inputs`, `process_outputs`), so that a recording, a phone number,
+    a secret or the text of a medical report is never copied to LangSmith.
+    """
+
+    def decorate(function: Call) -> Call:
+        traced = traceable(name=name, tags=["sarvam", product], **options)(function)
+
+        @functools.wraps(function)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            # This may be the first AI call the process makes.
+            configure_tracing(ai_settings)
+            return await traced(*args, **kwargs)
+
+        return run  # type: ignore[return-value]
+
+    return decorate
 
 
 def customer_tag(customer_id: object) -> str:

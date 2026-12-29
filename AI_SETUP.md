@@ -774,7 +774,7 @@ A customer uploads a medical report, a scan report or a prescription: with the p
 1. **Checked.** PDF, PNG or JPG only, told from the first bytes of the file, not from its name. At most `documents.max_file_mb` (10 MB); the size is counted as the file arrives. At most `documents.max_per_customer` (20) documents for one customer.
 2. **Read by Sarvam Document AI** (Parse): the file is submitted as a job, the job is polled, and the text comes back as Markdown. Up to 20 pages. This usually takes 5 to 10 seconds.
 3. **Identifying details are taken out of the text** by patterns (`backend/app/ai/documents/redact.py`): emails, phone and record numbers, a date of birth, the patient's and doctors' names, and the customer's own name. It is a best effort, kept narrow so that it never removes a test result.
-4. **Analysed by Sarvam's model**, and by no other provider (`documents.analysis_providers`). The call is not traced in LangSmith. The model fills in a fixed record: the kind of document, its date, a summary, each result or finding, the conditions the document states, the medicines and advice written on it, precautions for training and eating, body areas to protect, and conditions from the app's own list.
+4. **Analysed by Sarvam's model**, and by no other provider (`documents.analysis_providers`). LangSmith is shown that it happened, how long it took and how much was found, never the text of the document or what the analysis says (section 15). The model fills in a fixed record: the kind of document, its date, a summary, each result or finding, the conditions the document states, the medicines and advice written on it, precautions for training and eating, body areas to protect, and conditions from the app's own list.
 5. **Checked in code.** Each result is marked high, low or normal from the range printed beside it, not from the model's word. If the model called a result high or low against its range, it is told so and asked once more. Body areas and conditions outside the app's lists are dropped.
 6. **Stored.** Only the analysis is stored, in the table `medical_documents`. The file and the text read from it are not kept by the app. Sarvam keeps uploaded files for 8 days (its own retention for Document AI).
 
@@ -848,11 +848,21 @@ The call starts in English and goes on in the language the coach answers in. The
 
 - The coach has not given a phone number, or has not ticked **Call me when a customer needs attention** on their profile. Both are off for every coach until they choose.
 - It is outside `calls.hours` (05:00 to 22:00, India time). Nothing waits for the morning: the app has no scheduler, so the in-app alert is all there is at night.
-- The coach has already had `calls.max_per_coach_per_day` (10) calls in the last 24 hours.
-- The request was already phoned about. One request, one call: there are no retries.
+- The coach has already had `calls.max_per_coach_per_day` (20) calls in the last 24 hours. A second try counts as one.
+- The request was already phoned about. One request is phoned about once, and once more if nobody picked up (see below).
 - The reason is not in `calls.call_for`, or `calls.enabled` is false.
 
 In each of the first three cases the coach sees why on the request ("No call: it was outside calling hours…"). A call that Sarvam refuses or that fails never loses the request.
+
+### If the coach does not pick up
+
+A call that is not answered, or that meets a busy line, is tried **once more after a minute** (`calls.retry_after_seconds`). Never a third time, and nothing is carried over to the next morning.
+
+- The second call says the same things as the first. A reply confirmed on it answers the request in the same way.
+- It is skipped, without any note, if in that minute the request was answered in the app, the calling hours ended, the coach turned calls off, or the day's limit was reached. The coach then sees how the first call ended.
+- It is not made when the first call was picked up by somebody else or by a machine, or when the call could not be placed at all.
+- The minute is counted by the API itself, after Sarvam reports the first call. If the API restarts in that minute, the second call is not made. If the first call's result arrived late (step 7 above), the second call is placed as soon as it is known.
+- The coach's Requests page says "phoned you twice" when both calls went unanswered. `calls.retry_unanswered: false` switches the second call off.
 
 ### What is kept, and what is not
 
@@ -966,7 +976,7 @@ The workspace's **Deploy → Deploy with code** page has a ready-made request fo
 
 ### Settings
 
-Under `calls` in `backend/params.yaml`: `enabled`, `call_for` (the four reasons), `hours`, `max_per_coach_per_day`, `timeout_seconds` (how long Sarvam may take to accept the call; the customer's chat reply waits for it, so it is short), `first_language` and `max_spoken_chars` (how much of the customer's words and of the AI answer is read out). `chat.guardrails.alert_coach_with_words` decides whether a dangerous-practice question is quoted to the coach.
+Under `calls` in `backend/params.yaml`: `enabled`, `call_for` (the four reasons), `hours`, `max_per_coach_per_day` (a second try counts as a call), `retry_unanswered` and `retry_after_seconds`, `timeout_seconds` (how long Sarvam may take to accept the call; the customer's chat reply waits for it, so it is short), `first_language` and `max_spoken_chars` (how much of the customer's words and of the AI answer is read out). `chat.guardrails.alert_coach_with_words` decides whether a dangerous-practice question is quoted to the coach.
 
 ### What it costs
 
@@ -985,9 +995,33 @@ Only calls that connect are charged: about ₹3.50 a minute for the agent and �
 
 ### Limits to know
 
-- One attempt for each request, placed at once. No retries, and no call the next morning for something that happened at night.
+- At most two calls for a request: one at once, and one a minute later if nobody picked up. No call the next morning for something that happened at night.
 - The reply is written down by a model from what was said. It is read back and confirmed on the call, and the coach is shown what was sent, but it can still be taken down imperfectly. The coach can follow up in the app.
 - The app cannot tell whether the person who answered really is the coach. It relies on the agent asking, and on the number being the coach's own.
 - A number registered as do-not-disturb may be refused by the telephony provider.
 - The first real call was made on 29 December 2026: the agent spoke to the coach, read the reply back and took it down correctly. Its result was posted while the live API still ran older code, which is what step 7 above was added for. The result Sarvam posts has not yet been seen arriving at a deployed API; the request the app sends, and both ways it reads a result, follow Sarvam's API reference and were checked against that call's record.
 - Results of instant calls are not signed by Sarvam (only campaign webhooks stored in the workspace are). That is why each call carries its own secret.
+
+---
+
+## 15. Sarvam in LangSmith
+
+Every use of a Sarvam product is a run in LangSmith, in the project named by `LANGSMITH_PROJECT`. All of them carry the tag `sarvam` and a tag for the product, so in LangSmith's **Runs** view the filter `has(tags, "sarvam")` lists them together, and `has(tags, "voice_agents")` lists one product. A run made while a chat message is being answered sits inside that message's `chat_turn` trace; the others are traces of their own.
+
+| Sarvam product | Run in LangSmith | Tag | A trace shows | A trace never shows |
+|---|---|---|---|---|
+| Language model (`sarvam-105b`), in plans and the chat | The model call inside `workout_plan`, `diet_plan` or `chat_turn` | (by model name) | The prompt and the answer | |
+| Prism (decisions) | `sarvam_prism` | `prism` | The text, the questions, the probability for each | |
+| Translate | `sarvam_translate` | `translate` | The text, both languages, the translation | |
+| Saaras (speech to text) | `sarvam_saaras` | `speech_to_text` | The kind and size of the recording, the words heard, the language | The recording |
+| Bulbul (text to speech) | `sarvam_bulbul` | `text_to_speech` | The text, the language, the voice, the size of the audio | The audio |
+| Document AI (Parse) | `sarvam_document_ai`, inside `medical_document` | `document_ai` | File type and size, pages and characters read | The file, its name, the text |
+| Language model, analysing a medical document | `sarvam_document_analysis`, inside `medical_document` | `llm` | Characters sent, and how many findings, conditions, medicines and precautions came back | The report, and what the analysis says |
+| Voice Agents: a call placed | `sarvam_voice_agent_call` | `voice_agents` | What kind of thing the call is about, the lengths of the details and of the AI answer, Sarvam's name for the call | The coach's number, the names, the customer's words, the call's secret |
+| Voice Agents: how a call ended | `sarvam_voice_agent_result` | `voice_agents` | Why the coach was phoned, how the call ended, its length, whether a reply was confirmed, whether a second call follows | The coach's reply, the transcript |
+| Voice Agents: calls read back | `sarvam_voice_agent_results` | `voice_agents` | From when, how many calls were over and how they ended | Anything about a single call |
+
+- **Why some things are left out.** A medical report, a recording and a phone number are personal data, and LangSmith is another company's service. Leaving them out is deliberate, and a test checks it for each product (`backend/tests/ai/test_sarvam_tracing.py`, `backend/tests/test_coach_calls.py`). To change what is shown, edit the `process_inputs` and `process_outputs` function beside each call.
+- **How a call is marked.** `sarvam_call` in `backend/app/ai/tracing.py` wraps the function that calls Sarvam. A new use of a Sarvam product is traced by putting it on that function.
+- **Not Sarvam's:** the embeddings (Google) and the handbook search (Pinecone, `handbook_search`).
+- **Fixed with this:** tracing stayed off for a whole run of the API if anything asked LangSmith "is tracing on?" before the keys from `.env` were applied. The app now makes LangSmith read them again.

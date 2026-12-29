@@ -1,6 +1,7 @@
 import type { RequestCall } from "./requests";
 
 const PHONED = "The voice assistant phoned you.";
+const PHONED_TWICE = "The voice assistant phoned you twice.";
 // A call lasts a few minutes at most. Past this, its result is not coming any more.
 const RESULT_DUE_MS = 15 * 60 * 1000;
 
@@ -24,14 +25,14 @@ export function callStatusLine(call: RequestCall, now: number = Date.now()): str
   switch (call.status) {
     case "placed":
       return now - Date.parse(call.at) < RESULT_DUE_MS
-        ? "The voice assistant is phoning you about this."
+        ? `The voice assistant is phoning you about this${call.attempts > 1 ? " again" : ""}.`
         : `${PHONED} How the call ended is not known.`;
     case "connected":
       return withNote(CONNECTED[call.outcome] ?? PHONED, call.note);
     case "no_answer":
-      return `${PHONED} There was no answer.`;
+      return `${call.attempts > 1 ? PHONED_TWICE : PHONED} There was no answer.`;
     case "busy":
-      return `${PHONED} The line was busy.`;
+      return `${call.attempts > 1 ? PHONED_TWICE : PHONED} The line was busy.`;
     case "failed":
       return withNote("The phone call could not be made.", call.note);
     case "not_placed":

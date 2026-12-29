@@ -5,6 +5,9 @@
 - Text to speech (Bulbul): an answer read aloud, in the language it is shown in.
 
 Audio is passed on and returned; the app does not store it.
+
+Each use is a run in LangSmith: `sarvam_saaras` and `sarvam_bulbul`. A trace shows the
+text and the size of the audio, never the audio.
 """
 
 import base64
@@ -19,6 +22,7 @@ import httpx
 from app.ai.chat.languages import LANGUAGES
 from app.ai.config import ai_settings
 from app.ai.params import params
+from app.ai.tracing import sarvam_call
 from app.ai.translate import pieces
 
 logger = logging.getLogger(__name__)
@@ -184,6 +188,48 @@ class SarvamSpeaker:
             raise _problem("Read aloud", response)
         # Each item is encoded on its own, so each is decoded on its own.
         return b"".join(base64.b64decode(part) for part in response.json()["audios"])
+
+
+def _recording(inputs: dict) -> dict:
+    return {"kind": inputs.get("kind"), "audio_bytes": len(inputs.get("audio") or b"")}
+
+
+def _what_was_heard(heard: Heard) -> dict:
+    return {"text": heard.text, "language": heard.language}
+
+
+@sarvam_call(
+    "sarvam_saaras",
+    "speech_to_text",
+    run_type="llm",
+    metadata={"ls_provider": "sarvam", "ls_model_name": params.speech.stt_model},
+    process_inputs=_recording,
+    process_outputs=_what_was_heard,
+)
+async def listen(listener: Listener, audio: bytes, kind: str) -> Heard:
+    """What was said in the recording, and in which language."""
+    return await listener.transcribe(audio, kind)
+
+
+def _text_to_say(inputs: dict) -> dict:
+    return {"text": inputs.get("text"), "language": inputs.get("language")}
+
+
+def _size_of_audio(audio: bytes) -> dict:
+    return {"audio_bytes": len(audio)}
+
+
+@sarvam_call(
+    "sarvam_bulbul",
+    "text_to_speech",
+    run_type="llm",
+    metadata={"ls_provider": "sarvam", "ls_model_name": params.speech.tts_model, "voice": params.speech.tts_voice},
+    process_inputs=_text_to_say,
+    process_outputs=_size_of_audio,
+)
+async def say(speaker: Speaker, text: str, language: str) -> bytes:
+    """The text spoken in this language, as MP3."""
+    return await speaker.speak(text, language)
 
 
 @lru_cache

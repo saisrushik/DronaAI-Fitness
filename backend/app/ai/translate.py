@@ -2,6 +2,8 @@
 
 One call takes a limited number of characters, so a long text is sent in pieces cut at line
 ends (or, inside a very long line, at sentence ends) and put back together in order.
+
+Every translation is a run in LangSmith, `sarvam_translate`.
 """
 
 import logging
@@ -13,6 +15,7 @@ import httpx
 
 from app.ai.config import ai_settings
 from app.ai.params import params
+from app.ai.tracing import sarvam_call
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,17 @@ def pieces(text: str, limit: int) -> list[str]:
     return result
 
 
+def _text_and_languages(inputs: dict) -> dict:
+    return {name: inputs.get(name) for name in ("text", "source", "target")}
+
+
+@sarvam_call(
+    "sarvam_translate",
+    "translate",
+    run_type="llm",
+    metadata={"ls_provider": "sarvam", "ls_model_name": params.translation.model},
+    process_inputs=_text_and_languages,
+)
 async def translate_text(translator: Translator, text: str, source: str, target: str) -> str:
     """The whole text in the target language, with its lines and paragraphs kept."""
     translated = []

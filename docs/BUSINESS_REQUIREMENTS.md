@@ -324,6 +324,8 @@ $$HR_{max} = 208 - 0.7 \times age$$
 
 ## 6. Indian Food Adoption
 
+> **Optional since 2026-12-29.** Everything in this section is now a "Could": it is not needed for release, and is built only if time allows. Diet plans keep using the present food catalog.
+
 ### 6.1 Rationale
 
 Generic fitness apps recommend Western foods (oatmeal, quinoa, kale) that many Indian users find unfamiliar, expensive, or culturally inappropriate. The Fitness Assistant must generate diet plans that:
@@ -452,8 +454,8 @@ Lunch (1:00 PM) — 650 kcal
 |---|---|---|
 | FR-4.1 | System generates diet plan matching target calories and macros. | Must |
 | FR-4.2 | Plan respects diet type (veg/non-veg/vegan/etc.). | Must (safety) |
-| FR-4.3 | Plan adapts to Indian region and cuisine preferences. | Must |
-| FR-4.4 | Plan uses Indian household portion units (katori, roti, cup, glass). | Must |
+| FR-4.3 | Plan adapts to Indian region and cuisine preferences. | Could (optional since 2026-12-29) |
+| FR-4.4 | Plan uses Indian household portion units (katori, roti, cup, glass). | Could (optional since 2026-12-29) |
 | FR-4.5 | Plan includes breakfast, lunch, and dinner. | Must |
 | FR-4.6 | Each meal includes calorie + macro breakdown per item. | Must |
 | FR-4.7 | Plan includes hydration recommendations (glasses of water). | Should |
@@ -607,6 +609,7 @@ Implemented as follows. The product is coach-led, so the system recommends and t
 | 1.1 | 2026-11-15 | Fitness Assistant Team | Workout and display preferences (4.1.7–4.1.8); implemented calorie values and coach adjustment (5.4); weekly review rules (7.5.1); Q-4 resolved; implementation status (14) |
 | 1.2 | 2026-12-28 | Fitness Assistant Team | Dropped: the open parts of FR-3.2 (rest periods; time or distance for cardio), FR-3.8, FR-3.9, edit history under FR-3.10 and FR-4.12, the open part of FR-5.2 (logging sets, reps and weights), FR-5.8, FR-5.9 and per-meal reasons in the diet view (FR-8.3). NeMo Guardrails for the chat were built on 28 and 29 December; next are the Indian food database (section 6), then account and security. Recorded in section 14 |
 | 1.3 | 2026-12-29 | Fitness Assistant Team | Added: phone calls to the coach by a voice agent (Sarvam Voice Agents) about an injury, a question about a dangerous practice or a possible emergency, with the coach's confirmed reply passed on to the customer; "safety concern" requests for the last two. Setup and rules: AI_SETUP.md, section 14 |
+| 1.4 | 2026-12-29 | Fitness Assistant Team | Indian food adoption (section 6, FR-4.3, FR-4.4) changed from Must to optional. The coach is phoned a second time, a minute later, when the first call is not answered. Every use of a Sarvam product is traced in LangSmith |
 
 ---
 

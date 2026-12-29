@@ -580,6 +580,8 @@ class CallSummary(BaseModel):
     # Why the call was not placed, or why it failed.
     note: str
     at: datetime
+    # How many times the coach was phoned about the request: 2 after a second try.
+    attempts: int = 1
 
 
 class CustomerRequestResponse(BaseModel):

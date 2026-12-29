@@ -41,7 +41,7 @@ def _traced_inputs(inputs: dict) -> dict:
     return {"state": inputs.get("state"), "questions": inputs.get("questions")}
 
 
-@traceable(run_type="llm", name="sarvam_prism", process_inputs=_traced_inputs)
+@traceable(run_type="llm", name="sarvam_prism", tags=["sarvam", "prism"], process_inputs=_traced_inputs)
 def ask(reviewer: SafetyReviewer, state: str, questions: dict[str, str]) -> dict[str, float]:
     """Asks Prism the questions about `state`. Every call made through here is traced in
     LangSmith as a model call, under whatever run is in progress."""

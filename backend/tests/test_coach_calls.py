@@ -4,10 +4,12 @@ and what happens to the coach's reply. Sarvam is never reached: a fake places th
 import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 from httpx import AsyncClient
+from langsmith import Client, tracing_context
 from langchain_core.messages import AIMessage
 from sqlalchemy import select
 
@@ -357,8 +359,9 @@ async def test_a_reply_the_coach_confirmed_on_the_call_answers_the_request(
     ],
 )
 async def test_a_call_without_a_confirmed_reply_leaves_the_request_open(
-    client: AsyncClient, placer: FakePlacer, status: str, variables: dict, outcome: str
+    client: AsyncClient, placer: FakePlacer, monkeypatch: pytest.MonkeyPatch, status: str, variables: dict, outcome: str
 ) -> None:
+    monkeypatch.setattr(params.calls, "retry_unanswered", False)  # the second call has its own tests
     await _customer_with_accepted_plan(client)
     await _coach_agrees(client)
     await _log_injury(client)
@@ -427,6 +430,116 @@ async def test_a_phone_reply_does_not_replace_an_answer_given_in_the_app_or_reac
     ]
 
 
+# --- A call nobody answered ---
+
+
+async def test_a_call_nobody_answered_is_tried_once_more_and_never_a_third_time(
+    client: AsyncClient, placer: FakePlacer
+) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    await _log_injury(client)
+    first = placer.calls[0]
+
+    assert (await client.post(RESULT, json=_result(first, "no_answer"))).status_code == 200
+    # The same result delivered again does not start another call.
+    assert (await client.post(RESULT, json=_result(first, "no_answer"))).status_code == 200
+    first, second = placer.calls
+    # The same things are said, and the second call has a secret of its own.
+    assert (second.number, second.told) == (first.number, first.told)
+    assert second.reference["token"] != first.reference["token"]
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["call"]["status"], request["call"]["attempts"], request["status"]) == ("placed", 2, "pending")
+
+    # The line is busy the second time. That was the last try.
+    assert (await client.post(RESULT, json=_result(second, "busy"))).status_code == 200
+    assert len(placer.calls) == 2
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["call"]["status"], request["call"]["attempts"], request["status"]) == ("busy", 2, "pending")
+    assert [(row.reason, row.status) for row in await _calls(client)] == [
+        ("logged_injury", "no_answer"), ("logged_injury", "busy"),
+    ]
+
+
+async def test_a_reply_given_on_the_second_call_answers_the_request(client: AsyncClient, placer: FakePlacer) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    await _log_injury(client)
+    await client.post(RESULT, json=_result(placer.calls[0], "busy"))
+    assert (await client.post(RESULT, json=_result(placer.calls[1], **CONFIRMED))).status_code == 200
+
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["status"], request["coach_note"], request["answered_by_phone"]) == (
+        "resolved", "Rest it for a week and ice it.", True,
+    )
+    assert (request["call"]["status"], request["call"]["outcome"], request["call"]["attempts"]) == ("connected", "answered", 2)
+
+
+@pytest.mark.parametrize("why", ["failed", "somebody_else", "switched_off", "answered_in_the_app", "hours_over", "calls_turned_off"])
+async def test_no_second_call_when_it_is_not_wanted(
+    client: AsyncClient, placer: FakePlacer, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    await _log_injury(client)
+    (call,) = placer.calls
+    result = _result(call, "no_answer")
+
+    if why == "failed":  # the call could not be made at all: the same would happen again
+        result = {**_result(call, "failed"), "failure_reason": "vobiz: number is on the NDNC list"}
+    elif why == "somebody_else":  # the phone was picked up
+        result = _result(call, spoke_to_coach="no")
+    elif why == "switched_off":
+        monkeypatch.setattr(params.calls, "retry_unanswered", False)
+    elif why == "answered_in_the_app":
+        (request,) = (await _coach_sees(client)).values()
+        await client.post(f"{REQUESTS}/{request['id']}/resolve", json={"note": "Rest it."})
+    elif why == "hours_over":
+        monkeypatch.setattr(coach_calls, "_now", lambda: _at(22, 5))
+    elif why == "calls_turned_off":
+        await _coach_agrees(client, call_me=False)
+
+    assert (await client.post(RESULT, json=result)).status_code == 200
+    assert len(placer.calls) == 1 and len(await _calls(client)) == 1
+    # What the coach sees is how the one call ended, not that a second was skipped.
+    (request,) = (await _coach_sees(client)).values()
+    assert request["call"]["attempts"] == 1 and request["call"]["status"] != "not_placed"
+
+
+# --- In LangSmith ---
+
+
+async def test_a_call_and_its_result_are_traced_without_the_number_the_names_the_secret_or_what_was_said(
+    client: AsyncClient, placer: FakePlacer
+) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    langsmith = MagicMock(spec=Client)
+    with tracing_context(enabled=True, client=langsmith):
+        await _log_injury(client)
+        (call,) = placer.calls
+        placer.ended = [voice_calls.CallResult("another", "no_answer")]
+        await voice_calls.ended_calls(placer, _at(11))
+        assert (await client.post(RESULT, json=_result(call, **CONFIRMED))).status_code == 200
+
+    started = {sent["name"]: sent for method, _, sent in langsmith.method_calls if method == "create_run"}
+    ended = {sent["name"]: sent["outputs"] for method, _, sent in langsmith.method_calls if method == "update_run"}
+    assert list(started) == ["sarvam_voice_agent_call", "sarvam_voice_agent_results", "sarvam_voice_agent_result"]
+    assert all(run["tags"] == ["sarvam", "voice_agents"] for run in started.values())
+    assert started["sarvam_voice_agent_call"]["inputs"] == {
+        "concern": "They logged an injury in the app.", "details_chars": len("Twisted my ankle on a run"), "ai_answer_chars": 0,
+    }
+    assert ended["sarvam_voice_agent_call"] == {"attempt_id": "attempt-1"}
+    assert ended["sarvam_voice_agent_results"] == {"calls": 1, "statuses": ["no_answer"]}
+    assert started["sarvam_voice_agent_result"]["inputs"] == {
+        "reason": "logged_injury", "status": "connected", "seconds": 48.5, "reply_confirmed": True,
+    }
+    assert ended["sarvam_voice_agent_result"] == {"phone_again": False}
+    everything = repr(langsmith.method_calls)
+    for private in (NUMBER, "9876543210", call.reference["token"], "Test Customer", "Twisted my ankle", "Rest it for a week"):
+        assert private not in everything, private
+
+
 # --- When the result never arrives ---
 
 
@@ -491,8 +604,10 @@ async def test_the_customer_opening_their_requests_also_brings_in_a_late_result_
     await _placed(client, minutes_ago=10)
     (mine,) = (await client.get(REQUESTS)).json()
     assert (mine["status"], len(placer.asked_since)) == ("pending", 1)
-    (row,) = await _calls(client)
-    assert (row.status, row.ended_at is not None) == ("no_answer", True)
+    # Nobody had picked up. The minute to wait is long over, so the coach is phoned again at once.
+    first, second = await _calls(client)
+    assert (first.status, first.ended_at is not None, second.status) == ("no_answer", True, "placed")
+    assert len(placer.calls) == 2
 
 
 async def test_sarvams_list_of_calls_is_read_for_the_ones_that_are_over() -> None:

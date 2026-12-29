@@ -51,7 +51,10 @@ def _call(request: CustomerRequest) -> CallSummary | None:
     if not request.calls:
         return None
     call = request.calls[-1]
-    return CallSummary(status=call.status, outcome=call.outcome, note=call.note, at=call.created_at)
+    attempts = sum(earlier.status != "not_placed" for earlier in request.calls)
+    return CallSummary(
+        status=call.status, outcome=call.outcome, note=call.note, at=call.created_at, attempts=max(attempts, 1)
+    )
 
 
 def _response(request: CustomerRequest, for_coach: bool = False) -> CustomerRequestResponse:

@@ -8,6 +8,10 @@ the call is over, Sarvam posts the result to the address given with the call
 asleep or being deployed just then, is asked for instead (`ended_since`).
 
 The phone number is passed on to Sarvam and nowhere else: it is not logged or traced.
+
+Each request to Sarvam is a run in LangSmith: `sarvam_voice_agent_call` and
+`sarvam_voice_agent_results`. A trace shows what kind of thing the call is about and how
+calls ended. It never shows the number, the names, the call's secret or what was said.
 """
 
 import logging
@@ -20,6 +24,7 @@ import httpx
 
 from app.ai.config import ai_settings
 from app.ai.params import params
+from app.ai.tracing import sarvam_call
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +169,53 @@ def _result_of(call: dict) -> CallResult:
         failure_reason=None if reason in (None, "", "NO_FAILURE_REASON") else str(reason),
         variables=call.get("agent_variables") or {},
     )
+
+
+def _what_the_call_is_about(inputs: dict) -> dict:
+    told = inputs.get("variables") or {}
+    return {
+        "concern": told.get("concern"),
+        "details_chars": len(told.get("details") or ""),
+        "ai_answer_chars": len(told.get("ai_answer") or ""),
+    }
+
+
+def _attempt(attempt_id: str) -> dict:
+    return {"attempt_id": attempt_id}
+
+
+@sarvam_call(
+    "sarvam_voice_agent_call",
+    "voice_agents",
+    run_type="tool",
+    process_inputs=_what_the_call_is_about,
+    process_outputs=_attempt,
+)
+async def place_call(
+    placer: CallPlacer, phone_number: str, variables: dict[str, str], reference: dict[str, str]
+) -> str:
+    """Asks for one call. Returns Sarvam's name for it."""
+    return await placer.place(phone_number, variables, reference)
+
+
+def _since(inputs: dict) -> dict:
+    return {"since": str(inputs.get("since"))}
+
+
+def _how_they_ended(results: list[CallResult]) -> dict:
+    return {"calls": len(results), "statuses": sorted({result.status for result in results})}
+
+
+@sarvam_call(
+    "sarvam_voice_agent_results",
+    "voice_agents",
+    run_type="tool",
+    process_inputs=_since,
+    process_outputs=_how_they_ended,
+)
+async def ended_calls(placer: CallPlacer, since: datetime) -> list[CallResult]:
+    """The agent's calls placed since this time that are over."""
+    return await placer.ended_since(since)
 
 
 def result_url() -> str:

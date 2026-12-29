@@ -70,7 +70,7 @@ embeddings:
 
 knowledge_base:
   # Part of the Pinecone namespace: "{KB_ENV}-{handbook}-{version}", for example dev-workout-v1.
-  version: v1
+  version: v2
   # Chunking: recursive character splitting. Each chapter is cut into chunks of at most
   # chunk_size_chars characters, at the largest natural break that fits: a blank line first,
   # then a line break, then a space. Neighbouring chunks share chunk_overlap_chars characters,
@@ -299,8 +299,13 @@ calls:
   hours:
     start: "05:00"
     end: "22:00"
-  # The most calls placed to one coach in 24 hours. One request is phoned about once.
-  max_per_coach_per_day: 10
+  # The most calls placed to one coach in 24 hours. A second try counts as a call.
+  max_per_coach_per_day: 20
+  # If the coach does not pick up, or the line is busy, they are phoned once more after
+  # retry_after_seconds. Never a third time. The second call is skipped if the request was
+  # answered in the app meanwhile, or the calling hours have ended.
+  retry_unanswered: true
+  retry_after_seconds: 60
   # Seconds Sarvam may take to accept the call. A chat reply waits for it, so it is short.
   # The call itself is not waited for: its result arrives later, at /api/v1/coach-calls/result.
   timeout_seconds: 6
