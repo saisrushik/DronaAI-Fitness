@@ -840,6 +840,7 @@ The call is **in addition** to the request and the notification in the app, neve
 4. It asks what the coach wants the customer to be told, **reads the reply back, and sends it only after the coach says yes**.
 5. When the call is over, Sarvam posts the result to `POST /api/v1/coach-calls/result`. A confirmed reply becomes the **coach answer** on the request (marked "by phone"), the request moves to answered, and the customer is notified. The coach gets a notification with the exact words that were sent in their name.
 6. Without a confirmed reply (no answer, busy, somebody else picked up, the coach did not want to reply, the coach did not say yes) the request stays open, and the coach answers it in the app as usual.
+7. **If the result never arrives** (the API was asleep or being deployed when the call ended, or the call was placed from a computer whose `PUBLIC_API_URL` points somewhere else), it is not lost. Two minutes after a call was placed, the next time the coach or the customer opens the Requests page the app asks Sarvam how the call ended and records it exactly as in step 5. It keeps asking for a day.
 
 The call starts in English and goes on in the language the coach answers in. The reply is written down in English, and the customer's notification is in English.
 
@@ -979,7 +980,7 @@ Only calls that connect are charged: about ₹3.50 a minute for the agent and �
 | "No call: add your phone number and agree to calls on your profile." | The coach has not done both on their profile |
 | "No call: it was outside calling hours…" | As it says. Change `calls.hours` if you need to |
 | "The calling service refused the call (status …)" | 401 or 403: the workspace key or the IDs are wrong. 402: no credits. 422: a value is wrong, the version was not committed, or the number is on the do-not-disturb list |
-| The phone rang, the coach replied, the request is still open | Look at the call line on the request. "No reply was sent": the coach did not say yes to the read-back, or the agent took down nothing. If the line still says the agent is phoning: the result never arrived. Check `PUBLIC_API_URL`, and the API's log for `POST /api/v1/coach-calls/result` (404 means the secret or the call did not match) |
+| The phone rang, the coach replied, the request is still open | Look at the call line on the request. "No reply was sent": the coach did not say yes to the read-back, or the agent took down nothing. If the line still says the agent is phoning: the result has not arrived. Open the Requests page again two minutes after the call: the app then asks Sarvam for it. If it stays that way, check `PUBLIC_API_URL`, and the API's log for `POST /api/v1/coach-calls/result` (404 means the secret or the call did not match, or that the deployed code is older than this feature) |
 | The agent says the wrong thing | Edit the instruction in Sarvam's workspace, test it there, commit a new version, and change `SARVAM_VOICE_AGENT_VERSION` |
 
 ### Limits to know
@@ -988,5 +989,5 @@ Only calls that connect are charged: about ₹3.50 a minute for the agent and �
 - The reply is written down by a model from what was said. It is read back and confirmed on the call, and the coach is shown what was sent, but it can still be taken down imperfectly. The coach can follow up in the app.
 - The app cannot tell whether the person who answered really is the coach. It relies on the agent asking, and on the number being the coach's own.
 - A number registered as do-not-disturb may be refused by the telephony provider.
-- A real call was not made while this was built: the Sarvam workspace, the agent and the number are yours to set up. The app's side is covered by tests with a stand-in for Sarvam, and the request it sends and the result it reads follow Sarvam's API reference (Instant outbound: create call, webhook payload) as it was on 29 December 2026.
+- The first real call was made on 29 December 2026: the agent spoke to the coach, read the reply back and took it down correctly. Its result was posted while the live API still ran older code, which is what step 7 above was added for. The result Sarvam posts has not yet been seen arriving at a deployed API; the request the app sends, and both ways it reads a result, follow Sarvam's API reference and were checked against that call's record.
 - Results of instant calls are not signed by Sarvam (only campaign webhooks stored in the workspace are). That is why each call carries its own secret.

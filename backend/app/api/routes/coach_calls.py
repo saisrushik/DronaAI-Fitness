@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rate_limit import CALL_RESULT_LIMIT, limiter
 from app.db.session import get_db
+from app.ai.voice_calls import CallResult
 from app.services import coach_calls
-from app.services.coach_calls import CallResult
 
 router = APIRouter(prefix="/coach-calls", tags=["coach calls"])
 

@@ -9,6 +9,10 @@ coach's answer on the request, exactly as if they had typed it.
 A coach is phoned only if they gave a number and agreed to calls, inside the calling hours,
 and once for a request. Each call, and each call that was not placed, is one `CoachCall`
 row. What was said on a call is not stored.
+
+Sarvam posts the result when a call is over (`record_result`). If that never arrives, for
+example because this API was asleep or being deployed just then, the result is asked for
+the next time the coach or the customer opens their requests (`catch_up`).
 """
 
 import hashlib
@@ -16,7 +20,6 @@ import hmac
 import logging
 import secrets
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
@@ -25,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import voice_calls
 from app.ai.chat.days import INDIA
 from app.ai.params import params
+from app.ai.voice_calls import ENDED, CallResult
 from app.db.models import Coach, CoachCall, Customer, CustomerRequest, Notification, User
 from app.services import customer_requests as requests
 from app.services.customer_requests import MAX_NOTICE
@@ -43,21 +47,10 @@ _LIMIT_REACHED = "No call: the day's limit of calls was reached."
 _ALREADY_ANSWERED = "The request had already been answered in the app."
 _NO_LONGER_THEIRS = "The customer is no longer with this coach, so the reply was not sent."
 _COACH_NOTE_CHARS = 500  # customer_requests.coach_note holds this many characters
-# The statuses Sarvam reports for a call that is over.
-_ENDED = ("connected", "no_answer", "busy", "failed")
-
-
-@dataclass(frozen=True)
-class CallResult:
-    """What Sarvam reports when a call is over."""
-
-    attempt_id: str
-    status: str
-    duration: float | None = None
-    failure_reason: str | None = None
-    # What the agent was told and what it took down: `spoke_to_coach`, `reply_confirmed`
-    # and `coach_reply` are the ones read here.
-    variables: dict = field(default_factory=dict)
+# A result normally arrives by itself within this long of the call being placed. After it,
+# Sarvam is asked. A call older than the second is left as it is.
+_RESULT_DUE = timedelta(minutes=2)
+_NO_LONGER_ASKED = timedelta(days=1)
 
 
 def _now() -> datetime:
@@ -203,7 +196,7 @@ async def record_result(db: AsyncSession, call: CoachCall, result: CallResult) -
     the coach's answer. Sarvam may deliver a result twice: the second time changes nothing."""
     if call.ended_at is not None:
         return
-    call.status = result.status if result.status in _ENDED else "failed"
+    call.status = result.status if result.status in ENDED else "failed"
     call.duration_seconds = result.duration
     call.ended_at = _now()
     if call.status == "failed":
@@ -211,6 +204,45 @@ async def record_result(db: AsyncSession, call: CoachCall, result: CallResult) -
     elif call.status == "connected":
         await _pass_on_reply(db, call, result.variables)
     await db.commit()
+
+
+async def catch_up(db: AsyncSession, coach: Coach | None, customer: Customer | None) -> None:
+    """Asks Sarvam how this coach's, or this customer's, calls ended when their result never
+    arrived, and records it as if it had. Never raises: the requests are shown either way.
+
+    Give it a session of its own. Recording a reply reloads the request and its customer,
+    which would undo what the caller has loaded in theirs.
+    """
+    placer = voice_calls.get_call_placer() if params.calls.enabled else None
+    whose = (
+        CoachCall.coach_id == coach.id if coach else CoachCall.customer_id == customer.id if customer else None
+    )
+    if placer is None or whose is None:
+        return
+    now = _now()
+    waiting = list(
+        await db.scalars(
+            select(CoachCall).where(
+                whose,
+                CoachCall.status == "placed",
+                CoachCall.ended_at.is_(None),
+                CoachCall.attempt_id.is_not(None),
+                CoachCall.created_at < now - _RESULT_DUE,
+                CoachCall.created_at > now - _NO_LONGER_ASKED,
+            )
+        )
+    )
+    if not waiting:
+        return
+    try:
+        first = min(call.created_at for call in waiting) - timedelta(minutes=5)
+        ended = {result.attempt_id: result for result in await placer.ended_since(first)}
+        for call in waiting:
+            if call.attempt_id in ended:
+                await record_result(db, call, ended[call.attempt_id])
+    except Exception as problem:  # noqa: BLE001 - the page must still open
+        logger.warning("Calls could not be caught up on: %s", type(problem).__name__)
+        await db.rollback()
 
 
 async def _pass_on_reply(db: AsyncSession, call: CoachCall, variables: dict) -> None:

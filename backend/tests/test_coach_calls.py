@@ -44,6 +44,9 @@ class FakePlacer:
     def __init__(self) -> None:
         self.calls: list[SimpleNamespace] = []
         self.fails_with: Exception | None = None
+        # What Sarvam's own list of calls says, and how often it was asked for.
+        self.ended: list[voice_calls.CallResult] = []
+        self.asked_since: list[datetime] = []
 
     async def place(self, phone_number: str, variables: dict[str, str], reference: dict[str, str]) -> str:
         if self.fails_with:
@@ -53,6 +56,12 @@ class FakePlacer:
             SimpleNamespace(number=phone_number, told=variables, reference=reference, attempt_id=attempt_id)
         )
         return attempt_id
+
+    async def ended_since(self, since: datetime) -> list[voice_calls.CallResult]:
+        self.asked_since.append(since)
+        if self.fails_with:
+            raise self.fails_with
+        return self.ended
 
 
 def _at(hour: int, minute: int = 0) -> datetime:
@@ -416,6 +425,117 @@ async def test_a_phone_reply_does_not_replace_an_answer_given_in_the_app_or_reac
         "The request had already been answered in the app.",
         "The customer is no longer with this coach, so the reply was not sent.",
     ]
+
+
+# --- When the result never arrives ---
+
+
+async def _placed(client: AsyncClient, minutes_ago: int) -> None:
+    """Moves every call back in time, as the app's clock (midday) sees it."""
+    async with client.session_factory() as db:
+        for row in (await db.scalars(select(CoachCall))).all():
+            row.created_at = _at(12) - timedelta(minutes=minutes_ago)
+        await db.commit()
+
+
+async def test_a_result_that_never_arrived_is_asked_for_when_the_requests_are_opened(
+    client: AsyncClient, placer: FakePlacer
+) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    await _log_injury(client)
+    (call,) = placer.calls
+    placer.ended = [
+        voice_calls.CallResult("somebody-elses-call", "connected", 30.0, None, CONFIRMED),
+        voice_calls.CallResult(call.attempt_id, "connected", 71.9, None, {**call.told, **CONFIRMED}),
+    ]
+
+    # A call that was only just placed is left alone: its result is still on the way.
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["status"], request["call"]["status"], placer.asked_since) == ("pending", "placed", [])
+    # Sarvam being down does not stop the page from opening.
+    await _placed(client, minutes_ago=10)
+    placer.fails_with = voice_calls.CallError("The calling service could not be reached.")
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["status"], request["call"]["status"], len(placer.asked_since)) == ("pending", "placed", 1)
+
+    # Asked again, the reply the coach confirmed on the call answers the request.
+    placer.fails_with = None
+    (request,) = (await _coach_sees(client)).values()
+    assert (request["status"], request["coach_note"], request["answered_by_phone"]) == (
+        "resolved", "Rest it for a week and ice it.", True,
+    )
+    assert (request["call"]["status"], request["call"]["outcome"]) == ("connected", "answered")
+    # Once it is known, Sarvam is not asked again, and the customer sees the answer too.
+    await _as(client, CUSTOMER["email"])
+    (mine,) = (await client.get(REQUESTS)).json()
+    assert (mine["coach_note"], mine["answered_by_phone"], len(placer.asked_since)) == (
+        "Rest it for a week and ice it.", True, 2,
+    )
+    notices = [n["message"] for n in (await client.get("/api/v1/notifications")).json()["items"]]
+    assert notices.count("Test Coach responded to your injury report") == 1
+
+
+async def test_the_customer_opening_their_requests_also_brings_in_a_late_result_and_old_calls_are_left(
+    client: AsyncClient, placer: FakePlacer
+) -> None:
+    await _customer_with_accepted_plan(client)
+    await _coach_agrees(client)
+    await _log_injury(client)
+    (call,) = placer.calls
+    placer.ended = [voice_calls.CallResult(call.attempt_id, "no_answer")]
+
+    # After a day, how the call ended is not asked for any more.
+    await _placed(client, minutes_ago=25 * 60)
+    assert (await client.get(REQUESTS)).status_code == 200 and placer.asked_since == []
+    await _placed(client, minutes_ago=10)
+    (mine,) = (await client.get(REQUESTS)).json()
+    assert (mine["status"], len(placer.asked_since)) == ("pending", 1)
+    (row,) = await _calls(client)
+    assert (row.status, row.ended_at is not None) == ("no_answer", True)
+
+
+async def test_sarvams_list_of_calls_is_read_for_the_ones_that_are_over() -> None:
+    now = datetime.now(timezone.utc)
+
+    def ended(seconds_ago: int) -> str:
+        return (now - timedelta(seconds=seconds_ago)).replace(tzinfo=None).isoformat()  # UTC, no offset
+
+    listed = [
+        {"attempt_id": "answered", "connectivity_status": "connected", "end_datetime": ended(300),
+         "duration_in_seconds": 71.9, "failure_reason": "NO_FAILURE_REASON", "user_contact": NUMBER,
+         "agent_variables": {"spoke_to_coach": "yes", "coach_reply": "Rest it."}},
+        # Still going on, and only just over: what the agent took down is not ready.
+        {"attempt_id": "talking", "connectivity_status": "connected", "end_datetime": None},
+        {"attempt_id": "just-over", "connectivity_status": "connected", "end_datetime": ended(5)},
+        {"attempt_id": "rang-out", "connectivity_status": "no_answer", "agent_variables": None},
+        {"attempt_id": "refused", "connectivity_status": "failed", "failure_reason": "vobiz: number is on the NDNC list"},
+        {"attempt_id": "unknown", "connectivity_status": "UNKNOWN"},
+    ]
+    seen: list[httpx.Request] = []
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"items": listed, "total": len(listed)})
+
+    since = datetime(2026, 12, 29, 9, 30)  # as the database gives it back: UTC, no zone
+    results = {result.attempt_id: result for result in await _sarvam(answers).ended_since(since)}
+    assert set(results) == {"answered", "rang-out", "refused"}
+    assert results["answered"] == voice_calls.CallResult(
+        "answered", "connected", 71.9, None, {"spoke_to_coach": "yes", "coach_reply": "Rest it."}
+    )
+    assert results["rang-out"].variables == {} and results["refused"].failure_reason.startswith("vobiz")
+    (request,) = seen
+    assert request.url.path == "/api/analytics/v1/org_1/ws_1/app_1/attempts"
+    assert request.url.params["start_datetime"] == "2026-12-29T09:30:00+00:00"
+    assert request.headers["X-API-Key"] == "workspace-key"
+
+    def refuses(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": f"no access to calls of {NUMBER}"})
+
+    with pytest.raises(voice_calls.CallError, match="status 403") as raised:
+        await _sarvam(refuses).ended_since(since)
+    assert NUMBER not in str(raised.value)
 
 
 # --- Asking Sarvam for a call ---

@@ -6,11 +6,11 @@ The rules live in `app.services.customer_requests`, which the chat assistant use
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_current_coach, get_current_customer, get_current_user
 from app.db.models import Coach, Customer, CustomerRequest, User, WorkoutDietPlan
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.schemas.user import (
     CallSummary,
     CoachResponse,
@@ -82,9 +82,15 @@ async def _saved(db: AsyncSession, request: CustomerRequest, for_coach: bool = F
 
 @router.get("", response_model=list[CustomerRequestResponse])
 async def list_requests(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> list[CustomerRequestResponse]:
     for_coach = user.coach is not None
+    # A phone call whose result never arrived is asked after first, so that a reply the
+    # coach gave on it is shown. In a session of its own: see `catch_up`.
+    async with session_factory() as own:
+        await coach_calls.catch_up(own, user.coach, user.customer)
     return [_response(request, for_coach) for request in await requests.requests_of(db, user)]
 
 
