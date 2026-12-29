@@ -262,7 +262,7 @@ async def test_a_message_in_another_language_is_put_into_english_for_the_safety_
     # Prism reads the English for an injury; the model gets the message as it was written.
     assistant.reviewer.by_question = {"reports_injury": 0.9}
     events = await _ask(client, session_id, sore_knee, language="te-IN")
-    assert "The person wrote:\nMy knee hurts" in assistant.reviewer.states
+    assert any(state.endswith("The person wrote:\nMy knee hurts") for state in assistant.reviewer.states)
     assert _sent_to_model(assistant.chat)[-1] == sore_knee
     assert events[-1][1]["message"]["status"] == "complete"
 

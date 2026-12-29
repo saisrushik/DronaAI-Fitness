@@ -67,6 +67,12 @@ export function localMessage(
 /** False for a message that exists only on this screen, so the server cannot be asked about it. */
 export const isStored = (message: ChatMessage) => !message.id.startsWith(LOCAL_ID);
 
+/** The answer that can be written again: the chat's last message, when it is a stored answer. */
+export function latestAnswer(messages: ChatMessage[]): ChatMessage | null {
+  const last = messages[messages.length - 1];
+  return last?.role === "assistant" && isStored(last) ? last : null;
+}
+
 /** The language an answer is in when the server does not say. */
 export const DEFAULT_LANGUAGE = "en-IN";
 
@@ -84,24 +90,31 @@ export const chatApi = {
 };
 
 // Translations fetched so far, kept while the page is open so going back to one is instant.
-const translations = new Map<string, string>();
-const translationKey = (messageId: string, language: string) => `${messageId}|${language}`;
+// One list for each answer, by the code of the language.
+const translations = new Map<string, Map<string, string>>();
 
 /** A translation already fetched on this page, if there is one. */
 export const knownTranslation = (messageId: string, language: string) =>
-  translations.get(translationKey(messageId, language));
+  translations.get(messageId)?.get(language);
 
 /** An answer in another language. `language` is a code such as "hi-IN". */
 export async function translateMessage(messageId: string, language: string): Promise<string> {
   const known = knownTranslation(messageId, language);
   if (known !== undefined) return known;
+  // Taken before the wait. If the answer is written again meanwhile, this translation of
+  // the old text goes into the list that was dropped, and is never shown for the new text.
+  const ofAnswer = translations.get(messageId) ?? new Map<string, string>();
+  translations.set(messageId, ofAnswer);
   const { text } = await api.post<{ language: string; text: string }>(
     `/chat/messages/${messageId}/translate`,
     { language },
   );
-  translations.set(translationKey(messageId, language), text);
+  ofAnswer.set(language, text);
   return text;
 }
+
+/** Drops the translations of an answer whose text has changed. */
+export const forgetTranslations = (messageId: string) => void translations.delete(messageId);
 
 /** One event from the answer stream. */
 export type StreamEvent =
@@ -204,5 +217,20 @@ export async function streamAnswer(
   onEvent: (event: StreamEvent) => void,
 ): Promise<void> {
   const response = await postForStream(`/chat/sessions/${sessionId}/messages`, message, signal);
+  await readStream(response, onEvent);
+}
+
+/**
+ * Has an answer written again and reports the new one piece by piece, like `streamAnswer`
+ * but without a "user" event. `today` is the user's own date, as "2025-03-14". The message
+ * in the "done" event has the same ID as the answer it replaces.
+ */
+export async function streamRegeneration(
+  messageId: string,
+  today: string,
+  signal: AbortSignal,
+  onEvent: (event: StreamEvent) => void,
+): Promise<void> {
+  const response = await postForStream(`/chat/messages/${messageId}/regenerate`, { today }, signal);
   await readStream(response, onEvent);
 }

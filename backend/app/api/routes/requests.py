@@ -12,12 +12,14 @@ from app.api.deps import get_current_coach, get_current_customer, get_current_us
 from app.db.models import Coach, Customer, CustomerRequest, User, WorkoutDietPlan
 from app.db.session import get_db
 from app.schemas.user import (
+    CallSummary,
     CoachResponse,
     CustomerRequestCreate,
     CustomerRequestResponse,
     DietChangeApproval,
     MealRequestCreate,
 )
+from app.services import coach_calls
 from app.services import customer_requests as requests
 from app.services.customer_requests import RequestError
 from app.services.plan_generator import apply_meal_changes, find_meal, meal_diff
@@ -44,7 +46,15 @@ def _requested_meals(request: CustomerRequest) -> list[dict] | None:
     return meals
 
 
-def _response(request: CustomerRequest) -> CustomerRequestResponse:
+def _call(request: CustomerRequest) -> CallSummary | None:
+    """The latest phone call to the coach about this request."""
+    if not request.calls:
+        return None
+    call = request.calls[-1]
+    return CallSummary(status=call.status, outcome=call.outcome, note=call.note, at=call.created_at)
+
+
+def _response(request: CustomerRequest, for_coach: bool = False) -> CustomerRequestResponse:
     return CustomerRequestResponse(
         id=request.id,
         customer_id=request.customer_id,
@@ -58,21 +68,24 @@ def _response(request: CustomerRequest) -> CustomerRequestResponse:
         approved_meals=request.approved_meals,
         coach_note=request.coach_note,
         ai_answer=request.ai_answer,
+        answered_by_phone=request.answered_by_phone,
+        call=_call(request) if for_coach else None,
         created_at=request.created_at,
         resolved_at=request.resolved_at,
     )
 
 
-async def _saved(db: AsyncSession, request: CustomerRequest) -> CustomerRequestResponse:
+async def _saved(db: AsyncSession, request: CustomerRequest, for_coach: bool = False) -> CustomerRequestResponse:
     await db.commit()
-    return _response(await requests.load_request(db, request.id))
+    return _response(await requests.load_request(db, request.id), for_coach)
 
 
 @router.get("", response_model=list[CustomerRequestResponse])
 async def list_requests(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> list[CustomerRequestResponse]:
-    return [_response(request) for request in await requests.requests_of(db, user)]
+    for_coach = user.coach is not None
+    return [_response(request, for_coach) for request in await requests.requests_of(db, user)]
 
 
 @router.post("", response_model=CustomerRequestResponse, status_code=201)
@@ -87,7 +100,11 @@ async def create_request(
     except RequestError as error:
         raise _refused(error) from error
     await requests.raise_request(db, user, customer, request)
-    return await _saved(db, request)
+    saved = await _saved(db, request)
+    if request.request_type == "injury":
+        # The coach is phoned about an injury as well, if they have agreed to calls.
+        await coach_calls.call_coach(db, request.id, "logged_injury")
+    return saved
 
 
 @router.post("/meal", response_model=CustomerRequestResponse, status_code=201)
@@ -153,7 +170,7 @@ async def approve_meal_request(
     request.plan.content = apply_meal_changes(request.plan.content, final_meals)
     request.approved_meals = [meal.model_dump() for meal in payload.meals]
     requests.close_request(db, request, user, "approved", payload.note)
-    return await _saved(db, request)
+    return await _saved(db, request, for_coach=True)
 
 
 @router.post("/{request_id}/resolve", response_model=CustomerRequestResponse)
@@ -169,7 +186,7 @@ async def resolve_request(
         requests.answer_request(db, request, user, payload.note)
     except RequestError as error:
         raise _refused(error) from error
-    return await _saved(db, request)
+    return await _saved(db, request, for_coach=True)
 
 
 @router.post("/{request_id}/reject", response_model=CustomerRequestResponse)
@@ -185,4 +202,4 @@ async def reject_request(
         requests.decline_request(db, request, user, payload.note)
     except RequestError as error:
         raise _refused(error) from error
-    return await _saved(db, request)
+    return await _saved(db, request, for_coach=True)

@@ -18,6 +18,16 @@ export function TranslateIcon(props: IconProps) {
   );
 }
 
+/** Two arrows going round: do it again. */
+export function RegenerateIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M20 5v5h-5M4 19v-5h5" />
+      <path d="M5.5 9.5A7 7 0 0117.6 7.4L20 10M4 14l2.4 2.6a7 7 0 0012.1-2.1" />
+    </Icon>
+  );
+}
+
 export function MicIcon(props: IconProps) {
   return (
     <Icon {...props}>

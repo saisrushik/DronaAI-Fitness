@@ -3,6 +3,7 @@ import { PaperclipIcon } from "../icons";
 import DronaAvatar from "./DronaAvatar";
 import { languageName } from "./languages";
 import ReadAloudButton from "./ReadAloudButton";
+import RegenerateButton from "./RegenerateButton";
 import TranslateMenu from "./TranslateMenu";
 import { useMessageTranslation } from "./useMessageTranslation";
 import { useReadAloud } from "./useReadAloud";
@@ -21,7 +22,13 @@ function StoppedLabel() {
   return <span className="text-xs text-slate-500">Stopped</span>;
 }
 
-function AssistantMessage({ message }: { message: ChatMessage }) {
+interface Props {
+  message: ChatMessage;
+  /** Given only for the answer that can be written again: the latest one of the chat. */
+  onRegenerate?: () => void;
+}
+
+function AssistantMessage({ message, onRegenerate }: Props) {
   const translation = useMessageTranslation(message);
   const reading = useReadAloud(message.id, translation.shownIn);
   const translatedTo = translation.language && languageName(translation.language);
@@ -34,7 +41,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           {translation.text}
         </p>
         <div className="mt-1 flex items-center gap-1">
-          {/* The server can only read aloud and translate an answer it has stored. */}
+          {/* The server can only read aloud, translate and rewrite an answer it has stored. */}
           {isStored(message) && (
             <>
               <ReadAloudButton
@@ -47,6 +54,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
                 selected={translation.showOriginal ? null : translation.language}
                 onSelect={(code) => void translation.translate(code)}
               />
+              {onRegenerate && <RegenerateButton onClick={onRegenerate} />}
             </>
           )}
           {message.status === "stopped" && <StoppedLabel />}
@@ -101,11 +109,11 @@ function UserMessage({ message }: { message: ChatMessage }) {
   );
 }
 
-export default function MessageBubble({ message }: { message: ChatMessage }) {
+export default function MessageBubble({ message, onRegenerate }: Props) {
   return message.role === "user" ? (
     <UserMessage message={message} />
   ) : (
-    <AssistantMessage message={message} />
+    <AssistantMessage message={message} onRegenerate={onRegenerate} />
   );
 }
 

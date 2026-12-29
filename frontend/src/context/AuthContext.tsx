@@ -41,6 +41,21 @@ export interface CoachProfile {
   gender: string | null;
   date_of_birth: string | null;
   profile_completed: boolean;
+  /** Where the voice assistant phones the coach, in international form: "+919876543210". */
+  phone_number: string | null;
+  /** When the coach agreed to be phoned. null means they have not agreed. */
+  calls_agreed_at: string | null;
+}
+
+/** What the coach's profile form sends. */
+export interface CoachProfileUpdate {
+  specialization: string;
+  years_experience: number;
+  bio: string;
+  /** null removes the number, which also ends the agreement to be phoned. */
+  phone_number: string | null;
+  /** The coach agrees to be phoned. Needs a number. */
+  call_me: boolean;
 }
 
 /** One safety rule that blocked, changed or warned about advice (BRD FR-7.7). */

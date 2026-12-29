@@ -20,12 +20,25 @@ export interface SpeechPart {
   parts: number;
 }
 
-// Parts fetched so far, kept while the page is open so a second click plays at once.
-const fetched = new Map<string, SpeechPart>();
-// Parts asked for and not yet answered, so the same part is not asked for twice.
-const onTheirWay = new Map<string, Promise<SpeechPart>>();
-const partKey = (messageId: string, language: string, part: number) =>
-  `${messageId}|${language}|${part}`;
+/** The audio of one answer. */
+interface AnswerAudio {
+  // Parts fetched so far, kept while the page is open so a second click plays at once.
+  fetched: Map<string, SpeechPart>;
+  // Parts asked for and not yet answered, so the same part is not asked for twice.
+  onTheirWay: Map<string, Promise<SpeechPart>>;
+}
+
+const audioOf = new Map<string, AnswerAudio>();
+const partKey = (language: string, part: number) => `${language}|${part}`;
+
+/** The store for one answer's audio, made the first time it is asked for. */
+function audioFor(messageId: string): AnswerAudio {
+  const kept = audioOf.get(messageId);
+  if (kept) return kept;
+  const made: AnswerAudio = { fetched: new Map(), onTheirWay: new Map() };
+  audioOf.set(messageId, made);
+  return made;
+}
 
 /** The server sends the sound as base64 text. */
 function toAudio(base64: string): Blob {
@@ -39,7 +52,10 @@ function toAudio(base64: string): Blob {
 
 /** A part of an answer's audio, if it was fetched before on this page. */
 export const knownSpeechPart = (messageId: string, language: string, part: number) =>
-  fetched.get(partKey(messageId, language, part));
+  audioOf.get(messageId)?.fetched.get(partKey(language, part));
+
+/** Drops the audio of an answer whose text has changed. */
+export const forgetSpeech = (messageId: string) => void audioOf.delete(messageId);
 
 /**
  * One part of an answer read aloud, counted from 0. `language` is the code of the language
@@ -50,7 +66,10 @@ export function fetchSpeechPart(
   language: string,
   part: number,
 ): Promise<SpeechPart> {
-  const key = partKey(messageId, language, part);
+  // Taken before the wait. If the answer is written again meanwhile, this audio of the old
+  // text goes into the store that was dropped, and is never played for the new text.
+  const { fetched, onTheirWay } = audioFor(messageId);
+  const key = partKey(language, part);
   const kept = fetched.get(key);
   if (kept) return Promise.resolve(kept);
   const asked = onTheirWay.get(key);

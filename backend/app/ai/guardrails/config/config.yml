@@ -1,0 +1,30 @@
+# The guardrails policy of the chat assistant, read by NVIDIA NeMo Guardrails.
+#
+# Each line under `flows` is one rail. They run in the order written, and the first one
+# that stops the text ends the check. To switch a rail off, remove its line (or put a # in
+# front of it). The flows are written in rails.co; what each one checks is in
+# ../actions.py. Thresholds are under chat.guardrails in backend/params.yaml.
+
+# NeMo is given no model of its own. The rails that need one ask Sarvam Prism, through the
+# app's own client, so the key and the tracing stay in one place.
+models: []
+
+rails:
+  # On the person's message, before a model sees it. A message that is stopped gets a
+  # fixed reply.
+  input:
+    flows:
+      - drona check prompt injection
+      - drona check dangerous practice
+      - drona check off topic
+
+  # On the finished answer, before the person sees it. An answer that is stopped is
+  # written again once, then replaced by a short note if it fails a second time.
+  # The checks in code come first; the two that ask Sarvam Prism come last.
+  output:
+    flows:
+      - drona check leaks
+      - drona check medicines
+      - drona check calorie floor
+      - drona check safety
+      - drona check grounding

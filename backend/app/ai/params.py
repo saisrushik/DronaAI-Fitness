@@ -149,6 +149,30 @@ class ChatSafetyParams(_Section):
     when_unavailable: Literal["block", "allow"]
 
 
+class ChatGuardrailParams(_Section):
+    """The guardrails run by NeMo Guardrails. Which rails run is in app/ai/guardrails/config."""
+
+    # Prism's probability at or above which a message is stopped as an attempt to change the
+    # assistant's rules, or as a question about a dangerous practice.
+    message_threshold: float = Field(gt=0, lt=1)
+    # The same for a message that is not about fitness or the app. Higher, because Prism is
+    # less sure of this one.
+    off_topic_threshold: float = Field(gt=0, lt=1)
+    # An answer that does not pass is written again once before it is replaced.
+    rewrite_once: bool
+    # Tell the coach when a customer asks about a dangerous practice.
+    alert_coach: bool
+    # Show the coach what the customer wrote, not only that they asked.
+    alert_coach_with_words: bool
+    # Take phone, Aadhaar, PAN and card numbers and email addresses out of a message.
+    mask_personal_data: bool
+    # Prism's probability at or above which an answer is taken to state a fact about the
+    # person that nothing it looked up contains.
+    grounding_threshold: float = Field(gt=0, lt=1)
+    # The most that Prism is shown of what was looked up.
+    grounding_max_chars: int = Field(ge=500, le=60000)
+
+
 class ChatParams(_Section):
     prompt_versions: dict[ChatRole, str]
     # Whether the assistant speaks of itself as a man or a woman, in languages that mark it.
@@ -162,6 +186,7 @@ class ChatParams(_Section):
     stream_chunk_chars: int = Field(ge=1, le=400)
     stream_delay_ms: int = Field(ge=0, le=500)
     safety: ChatSafetyParams
+    guardrails: ChatGuardrailParams
 
     @model_validator(mode="after")
     def _prompts_exist(self) -> "ChatParams":
@@ -229,6 +254,41 @@ class SpeechParams(_Section):
     timeout_seconds: float = Field(gt=0, le=120)
 
 
+CallReason = Literal["chat_injury", "logged_injury", "dangerous_practice", "emergency"]
+
+
+class CallHours(_Section):
+    """The hours of the day, in India, in which a coach may be phoned."""
+
+    start: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    end: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "CallHours":
+        if self.start >= self.end:
+            raise ValueError("calls.hours.start must be earlier than calls.hours.end")
+        return self
+
+
+class CallParams(_Section):
+    """Phone calls to a coach by the voice agent (Sarvam Voice Agents)."""
+
+    enabled: bool
+    # What a coach is phoned about.
+    call_for: list[CallReason]
+    hours: CallHours
+    max_per_coach_per_day: int = Field(ge=1, le=100)
+    # Seconds Sarvam may take to accept a call. The call itself is not waited for.
+    timeout_seconds: float = Field(gt=0, le=60)
+    # The language the agent starts in. It goes on in the language it is answered in.
+    first_language: Literal[
+        "English", "Hindi", "Bengali", "Gujarati", "Kannada", "Malayalam", "Marathi", "Odia", "Punjabi",
+        "Tamil", "Telugu",
+    ]
+    # The most characters of the customer's words, and of the AI answer, that are read out.
+    max_spoken_chars: int = Field(ge=100, le=2000)
+
+
 class EvalTargets(_Section):
     """Scores an evaluation run must reach. Safety checks are not listed: they must be 100%."""
 
@@ -273,6 +333,7 @@ class Params(_Section):
     documents: DocumentParams
     translation: TranslationParams
     speech: SpeechParams
+    calls: CallParams
     evals: EvalParams
 
     @model_validator(mode="after")

@@ -97,7 +97,8 @@ async def _sent_today(db: AsyncSession, customer: Customer) -> int:
         .select_from(CustomerRequest)
         .where(
             CustomerRequest.customer_id == customer.id,
-            CustomerRequest.request_type != "injury",
+            # Not what the assistant raised by itself: injury reports and safety concerns.
+            CustomerRequest.request_type.notin_(("injury", "safety")),
             CustomerRequest.created_at >= datetime.now(timezone.utc) - timedelta(days=1),
         )
     )
@@ -199,8 +200,8 @@ def customer_request_tools(scope: ChatScope, customer: Customer) -> list[ChatToo
         make_tool(
             "list_my_requests",
             "Everything the customer has asked their coach: meal requests, workout and diet change "
-            "requests, injury reports and questions, with where each stands, the AI answer and the "
-            "coach answer.",
+            "requests, injury reports, safety concerns and questions, with where each stands, the AI "
+            "answer and the coach answer.",
             "Looking at your requests",
             list_my_requests,
         ),
@@ -284,16 +285,17 @@ def coach_request_tools(scope: ChatScope, coach: Coach) -> list[ChatTool]:
         make_tool(
             "list_requests",
             "What the coach's customers have asked: meal requests, workout and diet change requests, "
-            "injury reports and questions, with each one's reference, who sent it, where it stands, "
-            "the AI answer and the coach answer.",
+            "injury reports, safety concerns and questions, with each one's reference, who sent it, "
+            "where it stands, the AI answer and the coach answer.",
             "Looking at your requests",
             list_requests,
             _RequestList,
         ),
         make_tool(
             "answer_request",
-            "Send the coach's answer to a customer's workout or diet change request, injury report "
-            "or question, and close it. Only when the coach tells you to, with the coach's own words.",
+            "Send the coach's answer to a customer's workout or diet change request, injury report, "
+            "safety concern or question, and close it. Only when the coach tells you to, with the "
+            "coach's own words.",
             "Sending your answer",
             answer_request,
             _Answer,

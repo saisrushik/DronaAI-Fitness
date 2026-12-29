@@ -11,6 +11,7 @@ from app.db.models import (
     ChatMessage,
     ChatSession,
     Coach,
+    CoachCall,
     CustomerRequest,
     GuardrailEvent,
     MedicalDocument,
@@ -77,6 +78,12 @@ async def build_export(db: AsyncSession, user: User) -> dict:
     if user.coach is not None:
         # Customers' plans and health data belong to them, not to the coach.
         data["coach_profile"] = _row(user.coach)
+        calls = await db.scalars(
+            select(CoachCall).where(CoachCall.coach_id == user.coach.id).order_by(CoachCall.created_at)
+        )
+        # The voice agent's phone calls to this coach: when and how each ended, not whom it was about.
+        kept_out = ("id", "request_id", "customer_id", "coach_id", "attempt_id", "token_hash")
+        data["phone_calls"] = [_row(call, exclude=kept_out) for call in calls.all()]
 
     customer = user.customer
     if customer is None:

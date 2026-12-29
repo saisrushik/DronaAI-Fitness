@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -223,10 +224,38 @@ class CustomerProfileUpdate(BaseModel):
         return list(dict.fromkeys(value))
 
 
+_PHONE_SEPARATORS = re.compile(r"[\s().-]")
+_INDIAN_MOBILE = re.compile(r"[6-9]\d{9}")
+_INTERNATIONAL = re.compile(r"\+[1-9]\d{7,14}")
+
+
+def as_phone_number(value: str | None) -> str | None:
+    """A phone number in international form ("+919876543210"), or None for an empty one. An
+    Indian mobile number written without its country code is given +91."""
+    number = _PHONE_SEPARATORS.sub("", value or "")
+    if not number:
+        return None
+    if _INDIAN_MOBILE.fullmatch(number):
+        number = f"+91{number}"
+    if not _INTERNATIONAL.fullmatch(number):
+        raise ValueError("Enter the number with its country code, for example +91 98765 43210")
+    return number
+
+
 class CoachProfileUpdate(BaseModel):
     specialization: str = Field(min_length=1, max_length=120)
     years_experience: int = Field(ge=0, le=60)
     bio: str = Field(default="", max_length=500)
+    # Where the voice agent phones the coach about a customer who needs attention. Left out
+    # of a request, the number on record stays as it is.
+    phone_number: str | None = Field(default=None, max_length=24)
+    # The coach agrees to be phoned. Needs a number.
+    call_me: bool = False
+
+    @field_validator("phone_number")
+    @classmethod
+    def _in_international_form(cls, value: str | None) -> str | None:
+        return as_phone_number(value)
 
 
 class AccountUpdate(BaseModel):
@@ -416,6 +445,9 @@ class CoachProfile(BaseModel):
     gender: str | None
     date_of_birth: date | None
     profile_completed: bool
+    # Only the coach sees these: this is their own profile.
+    phone_number: str | None = None
+    calls_agreed_at: datetime | None = None
 
 
 class MeResponse(BaseModel):
@@ -461,7 +493,7 @@ class LinkCustomerRequest(BaseModel):
 
 
 # --- Customer requests ---
-RequestType = Literal["meal", "workout", "diet", "injury", "query"]
+RequestType = Literal["meal", "workout", "diet", "injury", "query", "safety"]
 RequestStatus = Literal["pending", "approved", "rejected", "resolved"]
 FoodName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 MAX_ITEMS_PER_MEAL = 12
@@ -539,6 +571,17 @@ class CoachResponse(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class CallSummary(BaseModel):
+    """The voice agent's phone call to the coach about a request. Shown to the coach only."""
+
+    status: Literal["not_placed", "placed", "connected", "no_answer", "busy", "failed"]
+    # Once a connected call has ended: answered | no_reply | not_the_coach.
+    outcome: str
+    # Why the call was not placed, or why it failed.
+    note: str
+    at: datetime
+
+
 class CustomerRequestResponse(BaseModel):
     id: uuid.UUID
     customer_id: uuid.UUID
@@ -553,6 +596,10 @@ class CustomerRequestResponse(BaseModel):
     coach_note: str
     # What the chat assistant answered, when it raised the request for the customer.
     ai_answer: str | None = None
+    # The coach gave their answer on a phone call, and it was written down from what they said.
+    answered_by_phone: bool = False
+    # For the coach: the phone call about this request, if one was tried.
+    call: CallSummary | None = None
     created_at: datetime
     resolved_at: datetime | None
 

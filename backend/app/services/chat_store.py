@@ -187,6 +187,40 @@ async def own_message(db: AsyncSession, user: User, message_id: uuid.UUID) -> Ch
     )
 
 
+# --- Writing an answer again ---
+
+# Tools that send or record something in the app. An answer written with one of them is not
+# written again: the request would be sent, or the measurement logged, a second time.
+CHANGING_TOOLS = frozenset(
+    {"send_request", "request_meal_change", "report_injury", "log_measurements", "answer_request", "decline_request"}
+)
+
+
+# The replies that no model writes: to a possible emergency, and to a message a guardrail
+# stopped. They are the same every time, and in the user's language when it was translated.
+FIXED_REPLY_RULES = frozenset({"emergency", "prompt_injection", "dangerous_practice", "off_topic"})
+
+
+def why_not_again(answer: ChatMessage) -> str | None:
+    """Why this answer cannot be written again, in words for the user. None when it can."""
+    meta = answer.meta or {}
+    if meta.get("rule") in FIXED_REPLY_RULES:
+        return "This reply is the same every time, so it is not written again."
+    if meta.get("coach_alert") or CHANGING_TOOLS.intersection(meta.get("tools", [])):
+        return (
+            "This answer sent or recorded something in the app, so it is not written again. "
+            "What it did is still in place."
+        )
+    return None
+
+
+def rewrite_answer(session: ChatSession, answer: ChatMessage, content: str, status: str, meta: dict) -> None:
+    """Puts a newly written answer in the place of the old one. What was kept with the old
+    text (its translations) goes with it. The caller commits."""
+    answer.content, answer.status, answer.meta = content, status, meta
+    session.updated_at = datetime.now(timezone.utc)
+
+
 # --- What a message carries besides its text ---
 
 _CODE_BY_NAME = {name: code for code, name in LANGUAGES.items()}
@@ -205,7 +239,7 @@ def language_of(message: ChatMessage) -> str:
     meta = message.meta or {}
     if message.status == "blocked":
         return ENGLISH
-    if meta.get("rule") == "emergency":
+    if meta.get("rule") in FIXED_REPLY_RULES:
         return meta.get("language_code") or ENGLISH
     return meta.get("language_code") or _CODE_BY_NAME.get(meta.get("language", ""), ENGLISH)
 

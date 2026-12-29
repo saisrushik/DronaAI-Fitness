@@ -3,7 +3,7 @@
 An answer is produced in full and checked for safety first. Only then is it sent to the
 browser, in small pieces, as Server-Sent Events:
 
-    event: user     {"message": ...}             the stored question
+    event: user     {"message": ...}             the stored question (not when an answer is written again)
     event: status   {"text": ...}                what the assistant is doing
     event: delta    {"text": ...}                the next piece of the answer
     event: done     {"message": ..., "session": ...}
@@ -32,6 +32,7 @@ from app.ai.chat.languages import ENGLISH, LANGUAGES, tagged_language
 from app.ai.chat.service import ChatAnswer, ChatUnavailable
 from app.ai.chat.scope import ChatScope
 from app.ai.config import ai_settings
+from app.ai.guardrails.rules import mask_personal_data
 from app.ai.params import params
 from app.api.deps import get_current_user
 from app.api.uploads import read_body
@@ -43,6 +44,7 @@ from app.schemas.chat import (
     ChatMessageResponse,
     ChatSessionResponse,
     Person,
+    RegenerateAnswer,
     RenameSession,
     SendMessage,
     SpeakMessage,
@@ -64,6 +66,13 @@ _FAILED = "The assistant could not answer just now. Please try again."
 _RULE_DETAILS = {
     "emergency": "The message described a possible emergency, so urgent-care advice was sent instead of coaching.",
     "safety_check_unavailable": "The safety check could not be run, so the answer was not shown.",
+    "prompt_injection": "The message tried to change the assistant's rules. It got a fixed reply and no model was asked.",
+    "dangerous_practice": "The message asked about a dangerous practice. It got a fixed reply and no coaching.",
+    "medicine_named": "The answer was replaced: it named a medicine.",
+    "calorie_floor": "The answer was replaced: it suggested eating under the calorie safety floor.",
+    "leak": "The answer was replaced: it repeated the assistant's instructions or gave contact details.",
+    "ungrounded": "The answer was replaced: it stated facts that nothing it looked up contained.",
+    "guardrail_failed": "A guardrail could not be run, so the answer was not shown.",
 }
 
 
@@ -285,11 +294,14 @@ async def send_message(
     focus = next((person for person in people if person.id == body.focus_id), None)
     if body.focus_id is not None and focus is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You cannot ask about that person.")
+    # A phone, Aadhaar, PAN or card number or an email address typed into the chat is taken
+    # out here, before the message is stored or goes anywhere else.
+    content = mask_personal_data(body.content)[0] if params.chat.guardrails.mask_personal_data else body.content
     # An @name or #language typed by hand counts the same as one chosen from the menu.
-    typed = chat_store.mentioned_in(body.content, people)
+    typed = chat_store.mentioned_in(content, people)
     if typed and focus not in typed:
         focus = typed[-1]
-    language = tagged_language(body.content) or body.language
+    language = tagged_language(content) or body.language
 
     # A medical document sent with the message must be the customer's own.
     attached = None
@@ -302,12 +314,57 @@ async def send_message(
     session.focus_id = focus.id if focus else None
     session.language = None if language in (None, ENGLISH) else language
     meta = {"document": {"id": str(attached.id), "name": attached.file_name}} if attached else None
-    question = chat_store.add_message(db, session, "user", body.content, meta=meta)
+    question = chat_store.add_message(db, session, "user", content, meta=meta)
     await db.commit()
 
     stream = _answer_stream(
         request, session_factory, user.id, session.id, question, focus, body.document_id, users_today(body.today)
     )
+    return _streamed(stream)
+
+
+@router.post("/messages/{message_id}/regenerate")
+@limiter.limit(CHAT_LIMIT)
+async def regenerate_answer(
+    request: Request,
+    message_id: uuid.UUID,
+    body: RegenerateAnswer,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> StreamingResponse:
+    """Writes the latest answer of a chat again, for the same question, and streams it like
+    a new answer. The new text takes the place of the old one: no message is added.
+
+    Only the last answer of a chat, so the conversation after it still makes sense. Not an
+    answer that sent or recorded something, which would then be done twice."""
+    _require_chat()
+    answer = await _own_answer(db, user, message_id)
+    session = await _own_session(db, user, answer.session_id)
+    latest = await chat_store.list_messages(db, session, last=2)
+    if len(latest) < 2 or latest[1].id != answer.id or latest[0].role != "user":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only the latest answer can be written again.")
+    reason = chat_store.why_not_again(answer)
+    if reason:
+        raise HTTPException(status.HTTP_409_CONFLICT, reason)
+    question = latest[0]
+    focus = await chat_store.person_in_focus(db, user, session.focus_id)
+    attached = chat_store.attachment_of(question)
+    stream = _answer_stream(
+        request,
+        session_factory,
+        user.id,
+        session.id,
+        question,
+        focus,
+        attached.id if attached else None,
+        users_today(body.today),
+        replaces=answer.id,
+    )
+    return _streamed(stream)
+
+
+def _streamed(stream: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
@@ -325,20 +382,26 @@ async def _answer_stream(
     focus: Person | None,
     attached_id: uuid.UUID | None = None,
     today: date | None = None,
+    replaces: uuid.UUID | None = None,
 ) -> AsyncIterator[str]:
     """Writes the answer, sends it piece by piece, and stores what was sent.
 
+    `replaces` is the earlier answer to the same question when it is being written again:
+    the model is not shown it, and the new text is stored in its place.
+
     The stream has a database session of its own: it outlives the request's session.
     """
-    yield _event("user", {"message": _message_json(question)})
+    if replaces is None:
+        yield _event("user", {"message": _message_json(question)})
 
     async with session_factory() as db:
         user = await db.scalar(
             select(User).where(User.id == user_id).options(joinedload(User.coach), joinedload(User.customer))
         )
         session = await chat_store.get_session(db, user, session_id)
-        history = await chat_store.list_messages(db, session, last=params.chat.history_messages + 1)
-        earlier = [message for message in history if message.id != question.id]
+        history = await chat_store.list_messages(db, session, last=params.chat.history_messages + 2)
+        earlier = [message for message in history if message.id not in (question.id, replaces)]
+        earlier = earlier[-params.chat.history_messages :] if params.chat.history_messages else []
 
         statuses: asyncio.Queue[str] = asyncio.Queue()
         documents = await chat_store.documents_in_conversation(db, user, session)
@@ -391,7 +454,7 @@ async def _answer_stream(
                 shown += piece
         finally:
             # Shielded, because the request may be being cancelled while this runs.
-            reply = await asyncio.shield(_store_reply(db, session, answer, shown))
+            reply = await asyncio.shield(_store_reply(db, session, answer, shown, replaces))
         if reply is not None and reply.status != "stopped":
             yield _event(
                 "done",
@@ -403,13 +466,19 @@ async def _answer_stream(
 
 
 async def _store_reply(
-    db: AsyncSession, session: ChatSession, answer: ChatAnswer, shown: str
+    db: AsyncSession, session: ChatSession, answer: ChatAnswer, shown: str, replaces: uuid.UUID | None = None
 ) -> ChatMessage | None:
-    """Stores the part of the answer that was sent. Nothing is stored if nothing was sent."""
+    """Stores the part of the answer that was sent. Nothing is stored if nothing was sent:
+    an answer that was being written again then stays as it was."""
     if not shown:
         return None
     status = answer.status if shown == answer.text else "stopped"
-    reply = chat_store.add_message(db, session, "assistant", shown, status, answer.meta)
+    earlier = await db.get(ChatMessage, replaces) if replaces else None
+    if earlier is not None:
+        chat_store.rewrite_answer(session, earlier, shown, status, answer.meta)
+        reply = earlier
+    else:
+        reply = chat_store.add_message(db, session, "assistant", shown, status, answer.meta)
     await db.commit()
     return reply
 

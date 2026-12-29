@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { AnswerInProgress } from "../../hooks/useChat";
-import type { ChatMessage } from "../../lib/chat";
+import { latestAnswer, type ChatMessage } from "../../lib/chat";
 import DronaAvatar from "./DronaAvatar";
 import MessageBubble, { GrowingAnswer } from "./MessageBubble";
 
@@ -38,9 +38,11 @@ interface Props {
   messages: ChatMessage[];
   /** The answer being produced right now, if any. */
   answer: AnswerInProgress | null;
+  /** Has the latest answer written again. */
+  onRegenerate: () => void;
 }
 
-export default function MessageList({ messages, answer }: Props) {
+export default function MessageList({ messages, answer, onRegenerate }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   // False once the user scrolls up to read, so new content stops pulling them down.
   const following = useRef(true);
@@ -65,12 +67,18 @@ export default function MessageList({ messages, answer }: Props) {
 
   // Before any text arrives the status line shows what the assistant is doing.
   const status = answer && (answer.status || (answer.text ? "" : "Thinking"));
+  // Only the latest answer can be written again, and not while one is being produced.
+  const regenerable = answer ? null : latestAnswer(messages);
 
   return (
     <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <div className="space-y-4">
         {messages.map((message) => (
-          <MessageBubble key={message.id} message={message} />
+          <MessageBubble
+            key={message.id}
+            message={message}
+            onRegenerate={message === regenerable ? onRegenerate : undefined}
+          />
         ))}
         {answer?.text && <GrowingAnswer text={answer.text} />}
       </div>

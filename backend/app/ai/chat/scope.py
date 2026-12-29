@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.chat.days import users_today
+from app.ai.guardrails.rules import without_instructions
 from app.db.models import CustomerRequest, MedicalDocument, User
 from app.schemas.chat import Person
 
@@ -62,7 +63,13 @@ def make_tool(
     run: Callable[..., Awaitable[str]],
     args: type[BaseModel] = NoInput,
 ) -> ChatTool:
+    async def cleaned(**given: object) -> str:
+        # What a tool returns can hold text written by someone else: a handbook chunk, a
+        # customer's request, an uploaded document. A line in it that reads like an
+        # instruction to the assistant is taken out before the model sees it.
+        return without_instructions(await run(**given))
+
     return ChatTool(
-        StructuredTool.from_function(coroutine=run, name=name, description=description, args_schema=args),
+        StructuredTool.from_function(coroutine=cleaned, name=name, description=description, args_schema=args),
         status,
     )

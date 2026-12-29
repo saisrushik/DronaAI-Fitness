@@ -1,16 +1,37 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
+/** One entry of FastAPI's list of validation errors. */
+interface ValidationProblem {
+  /** Where the value is, ending with the field's name: ["body", "phone_number"]. */
+  loc?: unknown[];
+  msg?: string;
+}
+
+// Messages raised by the server's own checks arrive with this in front.
+const problemText = (problem: ValidationProblem) =>
+  String(problem.msg ?? "").replace(/^Value error, /, "");
+
 /** FastAPI returns a string for HTTPException and a list for validation errors. */
 function readError(body: unknown): string {
   const detail = (body as { detail?: unknown })?.detail;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
-    return detail
-      .map((item) => String((item as { msg?: string }).msg ?? "").replace(/^Value error, /, ""))
-      .filter(Boolean)
-      .join(" ");
+    return (detail as ValidationProblem[]).map(problemText).filter(Boolean).join(" ");
   }
   return "Something went wrong. Please try again.";
+}
+
+/** For validation errors: what is wrong with each field, by the field's name. */
+function readFieldErrors(body: unknown): Record<string, string> {
+  const detail = (body as { detail?: unknown })?.detail;
+  const fields: Record<string, string> = {};
+  if (!Array.isArray(detail)) return fields;
+  for (const problem of detail as ValidationProblem[]) {
+    const field = problem.loc?.[problem.loc.length - 1];
+    const text = problemText(problem);
+    if (typeof field === "string" && text && !(field in fields)) fields[field] = text;
+  }
+  return fields;
 }
 
 /** Fired when the session can't be renewed, so the app can drop the signed-in user. */
@@ -43,11 +64,14 @@ function refreshSession(): Promise<RefreshResult> {
 /** A failed API call. `status` lets callers treat some failures differently, such as a 403. */
 export class ApiError extends Error {
   readonly status: number;
+  /** For a value the server did not accept: the message for each field, by the field's name. */
+  readonly fields: Readonly<Record<string, string>>;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, fields: Record<string, string> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.fields = fields;
   }
 }
 
@@ -87,7 +111,8 @@ async function sendRequest(path: string, options: RequestInit = {}): Promise<Res
     throw new ApiError("Too many attempts. Please wait a minute and try again.", 429);
   }
   if (!response.ok) {
-    throw new ApiError(readError(await response.json().catch(() => null)), response.status);
+    const body: unknown = await response.json().catch(() => null);
+    throw new ApiError(readError(body), response.status, readFieldErrors(body));
   }
   return response;
 }

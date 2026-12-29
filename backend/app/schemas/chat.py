@@ -85,6 +85,11 @@ class SendMessage(_Trimmed):
         return value
 
 
+class RegenerateAnswer(BaseModel):
+    # The calendar date where the user is, as with a new message.
+    today: date | None = None
+
+
 class TranslateMessage(BaseModel):
     # The language to translate the answer into, as a code.
     language: str

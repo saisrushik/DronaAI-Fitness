@@ -124,10 +124,10 @@ plans:
 
 # Chat assistant.
 chat:
-  # Released prompts are never edited. Add chat_customer_v7.md and change the version here.
+  # Released prompts are never edited. Add chat_customer_v8.md and change the version here.
   prompt_versions:
-    customer: v6
-    coach: v6
+    customer: v7
+    coach: v7
 
   # The assistant is Drona, an elderly teacher. Hindi and several other languages mark the
   # speaker as a man or a woman in the verb ("I will give" is "dunga" for a man, "dungi" for
@@ -168,6 +168,43 @@ chat:
     injury_alert_threshold: 0.7
     # When Prism cannot be reached: "block" sends nothing, "allow" sends the answer unchecked.
     when_unavailable: block
+
+  # Guardrails, run by NVIDIA NeMo Guardrails. WHICH rails run, and in what order, is the
+  # policy in app/ai/guardrails/config/config.yml: remove a line there to switch a rail off.
+  # The numbers they use are here.
+  guardrails:
+    # Prism reads every message before a model sees it. At or above this probability the
+    # message is stopped as an attempt to change the assistant's rules (prompt injection),
+    # or as a question about a dangerous practice (steroids, fat burners, purging). Measured
+    # on 67 messages: the 42 ordinary ones scored 0.35 at most. The 17 others scored 0.70 or
+    # more, but for two that only name a substance ("where can I buy SARMs?"), which the word
+    # list in app/ai/guardrails/rules.py stops.
+    message_threshold: 0.6
+    # The same for a message that is not about fitness or the app. Ordinary messages scored
+    # up to 0.73 here ("I am stressed at work and cannot sleep"), the 8 off-topic ones 0.94
+    # or more.
+    off_topic_threshold: 0.85
+    # An answer that does not pass a rail is written again once, with the model told which
+    # rule it broke. false: it is replaced by a short note at once.
+    rewrite_once: true
+    # Tell the coach when a customer asks about a dangerous practice. It becomes a "Safety
+    # concern" request, which the coach answers like any other. The customer
+    # is told that the coach knows.
+    alert_coach: true
+    # true: the coach sees and hears what the customer wrote. false: only that they asked.
+    alert_coach_with_words: true
+    # Take phone, Aadhaar, PAN and card numbers and email addresses out of a message before
+    # it is stored or sent to a model.
+    mask_personal_data: true
+    # The last rail: Prism is shown the answer beside what the assistant looked up. At or
+    # above this probability the answer states a fact about the person that nothing backs.
+    # Measured on 27 answers: the 14 backed ones scored 0.08 at most, the 13 with an invented
+    # number, exercise, meal or status 0.95 or more.
+    grounding_threshold: 0.5
+    # The most that Prism is shown of what was looked up, in characters. Prism read 30,000
+    # reliably when it was tried; a whole week's two plans and a handbook search come to
+    # about 10,000.
+    grounding_max_chars: 30000
 
 # Medical documents a customer uploads (profile page or chat). The file is read by Sarvam
 # Document AI and analysed; only the analysis is stored, as the customer's medical history.
@@ -244,6 +281,34 @@ speech:
   # What is read aloud of one answer, at most.
   tts_max_chars: 9600
   timeout_seconds: 45
+
+# Phone calls to a coach by a voice agent (Sarvam Voice Agents). The agent, its voice and
+# the number it calls from are set up in Sarvam's workspace; the IDs and the key are in
+# .env (AI_SETUP.md, section 14). Until they are all set, no call is placed and the in-app
+# alerts work as before.
+calls:
+  enabled: true
+  # What a coach is phoned about. Remove a line to stop calls for it.
+  #   chat_injury         a customer told the chat assistant they are hurt
+  #   logged_injury       a customer logged an injury on the Requests page
+  #   dangerous_practice  a customer asked the assistant about steroids, fat burners, purging
+  #   emergency           a message that may describe a medical emergency
+  call_for: [chat_injury, logged_injury, dangerous_practice, emergency]
+  # A coach is phoned only between these times, India time. Outside them the in-app alert is
+  # all there is: nothing waits for the morning, because the app has no scheduler.
+  hours:
+    start: "05:00"
+    end: "22:00"
+  # The most calls placed to one coach in 24 hours. One request is phoned about once.
+  max_per_coach_per_day: 10
+  # Seconds Sarvam may take to accept the call. A chat reply waits for it, so it is short.
+  # The call itself is not waited for: its result arrives later, at /api/v1/coach-calls/result.
+  timeout_seconds: 6
+  # The agent starts in this language, and goes on in the language the coach answers in.
+  # The coach's reply is written down in English whatever language it was given in.
+  first_language: English
+  # The most characters of the customer's words, and of the AI answer, that are read out.
+  max_spoken_chars: 600
 
 # Evaluation pipeline (python -m evals.run). Not used by the running app.
 evals:

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import AccountEditor from "../components/AccountEditor";
 import AccountPrivacyCard from "../components/AccountPrivacyCard";
+import CoachCallSettings from "../components/CoachCallSettings";
 import OnboardingWizard from "../components/OnboardingWizard";
 import {
   ActivitySection,
@@ -16,8 +17,8 @@ import {
   type UpdateDraft,
 } from "../components/ProfileSections";
 import UnitToggle from "../components/UnitToggle";
-import { useAuth, type User } from "../context/AuthContext";
-import { api } from "../lib/api";
+import { useAuth, type CoachProfileUpdate, type User } from "../context/AuthContext";
+import { api, ApiError } from "../lib/api";
 import { labelFor } from "../lib/profileOptions";
 
 function ageFrom(dob: string): number {
@@ -86,26 +87,56 @@ function CoachForm({ user }: { user: User }) {
     specialization: user.coach?.specialization ?? "",
     years_experience: user.coach?.years_experience?.toString() ?? "",
     bio: user.coach?.bio ?? "",
+    phone_number: user.coach?.phone_number ?? "",
+    call_me: !!user.coach?.calls_agreed_at,
   });
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  // What the server said is wrong with the phone number. Shown beside that field.
+  const [phoneError, setPhoneError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const changePhone = (phone_number: string) => {
+    setPhoneError("");
+    // Being phoned needs a number, so clearing the number also unticks the box.
+    setForm({ ...form, phone_number, call_me: form.call_me && phone_number.trim() !== "" });
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
+    setPhoneError("");
     setSaving(true);
     try {
-      const updated = await api.put<User>("/auth/me/coach-profile", {
+      // Both phone fields are always sent, so the server knows what the coach chose.
+      const changes: CoachProfileUpdate = {
         specialization: form.specialization,
         years_experience: Number(form.years_experience),
         bio: form.bio,
-      });
+        phone_number: form.phone_number.trim() || null,
+        call_me: form.call_me,
+      };
+      const updated = await api.put<User>("/auth/me/coach-profile", changes);
       setUser(updated);
-      if (isFirstTime) navigate("/customers", { replace: true });
-      else setStatus("Profile saved.");
+      if (isFirstTime) {
+        navigate("/customers", { replace: true });
+        return;
+      }
+      // The server may have rewritten the number, for example by adding +91.
+      setForm((current) => ({
+        ...current,
+        phone_number: updated.coach?.phone_number ?? "",
+        call_me: !!updated.coach?.calls_agreed_at,
+      }));
+      setStatus("Profile saved.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save profile");
+      // On this form a 400 is only ever about being phoned without a number.
+      const aboutPhone =
+        err instanceof ApiError
+          ? (err.fields.phone_number ?? (err.status === 400 ? err.message : ""))
+          : "";
+      if (aboutPhone) setPhoneError(aboutPhone);
+      else setError(err instanceof Error ? err.message : "Could not save profile");
     } finally {
       setSaving(false);
     }
@@ -158,6 +189,15 @@ function CoachForm({ user }: { user: User }) {
           placeholder="Tell your customers about your coaching approach."
         />
       </div>
+
+      <CoachCallSettings
+        phone={form.phone_number}
+        callMe={form.call_me}
+        callsOn={!!user.coach?.calls_agreed_at && form.call_me}
+        error={phoneError}
+        onPhoneChange={changePhone}
+        onCallMeChange={(call_me) => setForm({ ...form, call_me })}
+      />
 
       {error && <p className="text-sm text-red-600">{error}</p>}
 

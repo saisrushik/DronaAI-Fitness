@@ -24,6 +24,10 @@ langchain-groq==1.2.1
 langchain-google-genai==4.6.1
 langchain-openrouter==0.3.1
 langsmith==0.18.3
+# Guardrails of the chat assistant (app/ai/guardrails). Kept at this version on purpose: the
+# rails are Colang flows with Python actions, which run on the engine NeMo plans to retire
+# (not before 0.27). Read the release notes before raising it.
+nemoguardrails==0.25.0
 # Reads backend/params.yaml (model parameters).
 PyYAML==6.0.5
 # Pinecone is called over HTTPS with httpx; its own package pulls in a vulnerable orjson.

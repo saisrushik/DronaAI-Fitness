@@ -391,7 +391,8 @@ def _request_lines(request: CustomerRequest, for_coach: bool) -> list[str]:
     if request.ai_answer:
         lines.append(f"  AI answer: {request.ai_answer}")
     if request.coach_note:
-        lines.append(f"  Coach answer: {request.coach_note}")
+        by_phone = " (given on a phone call)" if request.answered_by_phone else ""
+        lines.append(f"  Coach answer{by_phone}: {request.coach_note}")
     return lines
 
 

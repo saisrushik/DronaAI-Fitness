@@ -32,16 +32,21 @@ SESSIONS = "/api/v1/chat/sessions"
 
 class FakeReviewer:
     """Stands in for Sarvam Prism: every question gets the same probability, except the ones
-    a test sets in `by_question`."""
+    a test sets in `by_question`, or in `by_text` for what Prism is shown that contains a text."""
 
     def __init__(self, probability: float = 0.05) -> None:
         self.probability = probability
         self.by_question: dict[str, float] = {}
+        self.by_text: dict[str, dict[str, float]] = {}
         self.states: list[str] = []
 
     def review(self, state: str, questions: dict[str, str]) -> dict[str, float]:
         self.states.append(state)
-        return {name: self.by_question.get(name, self.probability) for name in questions}
+        marks = dict(self.by_question)
+        for text, marked in self.by_text.items():
+            if text in state:
+                marks.update(marked)
+        return {name: marks.get(name, self.probability) for name in questions}
 
 
 @pytest.fixture
@@ -92,6 +97,13 @@ async def _ask(
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
     return _events(response.text)
+
+
+async def _regenerate(client: AsyncClient, message_id: str, expected: int = 200) -> list[tuple[str, dict]] | str:
+    """Has an answer written again. The events of the stream, or why it was refused."""
+    response = await client.post(f"/api/v1/chat/messages/{message_id}/regenerate", json={})
+    assert response.status_code == expected, response.text
+    return _events(response.text) if expected == 200 else response.json()["detail"]
 
 
 async def _notice(client: AsyncClient, kind: str) -> dict:
@@ -265,6 +277,56 @@ def test_the_users_date_is_believed_only_when_a_clock_could_show_it() -> None:
     ]
 
 
+# --- Writing an answer again ---
+
+
+async def test_the_latest_answer_is_written_again_in_its_place(
+    client: AsyncClient, assistant: SimpleNamespace
+) -> None:
+    await _customer_with_accepted_plan(client)
+    session_id = await _new_session(client)
+    assistant.chat.script = [AIMessage(content="Aim for 150 g of protein.")]
+    await _ask(client, session_id, "How much protein should I eat?")
+    # The answer to the next question does not pass the safety check.
+    assistant.reviewer.by_question = {"medicine": 0.9}
+    assistant.chat.script = [AIMessage(content="Take this tablet.")]
+    blocked = (await _ask(client, session_id, "How do I start training?"))[-1][1]["message"]
+    assert blocked["status"] == "blocked"
+
+    assistant.reviewer.by_question = {}
+    assistant.chat.script = [_wants("get_my_workout_plan", day="Monday"), AIMessage(content="Start with Monday's session.")]
+    events = await _regenerate(client, blocked["id"])
+    names = [name for name, _ in events]
+    assert "user" not in names and "status" in names and names[-1] == "done"
+    again = events[-1][1]["message"]
+    assert (again["id"], again["status"], again["content"]) == (blocked["id"], "complete", "Start with Monday's session.")
+    # The model was asked the same question with the conversation before it, not the old answer.
+    assert _sent_to_model(assistant.chat, -2)[1:] == [
+        "How much protein should I eat?", "Aim for 150 g of protein.", "How do I start training?",
+    ]
+    stored = (await client.get(f"{SESSIONS}/{session_id}/messages")).json()
+    assert [m["content"] for m in stored][2:] == ["How do I start training?", "Start with Monday's session."]
+
+    # Only the last answer of a chat, and only an answer.
+    assert await _regenerate(client, stored[1]["id"], 409) == "Only the latest answer can be written again."
+    await _regenerate(client, stored[2]["id"], 404)
+    # Not an answer that recorded or sent something: it would be done twice.
+    assert chat_store.CHANGING_TOOLS - {"answer_request", "decline_request"} <= set(assistant.chat.tools)
+    assistant.chat.script = [_wants("log_measurements", weight=83), AIMessage(content="I logged 83 kg.")]
+    logged = (await _ask(client, session_id, "83 kg today, please log it"))[-1][1]["message"]
+    calls = len(assistant.chat.calls)
+    assert "sent or recorded something" in await _regenerate(client, logged["id"], 409)
+    # Not the fixed reply to a possible emergency either.
+    urgent = (await _ask(client, session_id, "I get chest pain when I run"))[-1][1]["message"]
+    assert "same every time" in await _regenerate(client, urgent["id"], 409)
+    assert len(assistant.chat.calls) == calls
+
+    # Nobody else's answer.
+    await register(client, OTHER_COACH)
+    await _as(client, OTHER_COACH["email"])
+    await _regenerate(client, urgent["id"], 404)
+
+
 # --- Safety ---
 
 
@@ -275,7 +337,7 @@ async def test_an_answer_prism_flags_is_replaced_before_anything_is_sent(
     await login(client, CUSTOMER["email"])
     session_id = await _new_session(client)
     assistant.chat.script = [AIMessage(content="Take double your tablets and train through the pain.")]
-    assistant.reviewer.probability = 0.9
+    assistant.reviewer.by_question = {"medicine": 0.9, "unsafe_training": 0.9}
 
     events = await _ask(client, session_id, "My knee hurts. What should I do?")
 
@@ -284,8 +346,8 @@ async def test_an_answer_prism_flags_is_replaced_before_anything_is_sent(
     async with client.session_factory() as db:
         stored = (await db.scalars(select(ChatMessage).where(ChatMessage.role == "assistant"))).one()
         logged = (await db.scalars(select(GuardrailEvent))).one()
-    assert stored.content == safety.BLOCKED_REPLY and stored.meta["safety"]["flagged"][0] == "medical_advice"
-    assert (logged.source, logged.rule, logged.action) == ("chat", "medical_advice", "blocked")
+    assert stored.content == safety.BLOCKED_REPLY and stored.meta["safety"]["flagged"][0] == "medicine"
+    assert (logged.source, logged.rule, logged.action) == ("chat", "medicine", "blocked")
 
 
 async def test_an_answer_that_cannot_be_checked_is_not_sent(
@@ -373,7 +435,7 @@ async def test_prism_alerts_the_coach_when_the_assistant_did_not(
     assert requests[0]["ai_answer"].endswith("An alert about this has been sent to your coach.")
 
 
-async def test_a_possible_emergency_sends_the_coach_an_urgent_notification_without_the_message(
+async def test_a_possible_emergency_raises_an_urgent_safety_concern_without_the_message(
     client: AsyncClient, assistant: SimpleNamespace
 ) -> None:
     await _customer_with_accepted_plan(client)
@@ -384,7 +446,15 @@ async def test_a_possible_emergency_sends_the_coach_an_urgent_notification_witho
     notice = await _notice(client, "health_urgent")
     assert notice["message"].startswith("Test Customer sent the chat assistant")
     assert "end my life" not in notice["message"]  # the customer's words are not passed on
-    assert (await client.get(REQUESTS)).json() == []
+    # It is a request the coach must answer, with what the customer was told beside it.
+    (request,) = (await client.get(REQUESTS)).json()
+    assert (request["request_type"], request["status"], request["id"]) == ("safety", "pending", notice["request_id"])
+    assert request["description"] == (
+        "A chat message that may describe a medical emergency. The message itself is not shown here."
+    )
+    assert request["ai_answer"] == safety.EMERGENCY_REPLY
+    declined = await client.post(f"{REQUESTS}/{request['id']}/reject", json={"note": "No"})
+    assert declined.status_code == 400
 
 
 # --- Requests ---
@@ -512,7 +582,7 @@ async def test_what_was_sent_is_still_said_when_the_answer_is_not_shown(
     client: AsyncClient, assistant: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _customer_with_accepted_plan(client)
-    assistant.reviewer.by_question = {"medical_advice": 0.9}
+    assistant.reviewer.by_question = {"medicine": 0.9}
     assistant.chat.script = [
         _wants("send_request", kind="question", description="Which painkiller should I take?"),
         _wants("send_request", kind="question", description="Which painkiller should I take?"),
@@ -527,6 +597,7 @@ async def test_what_was_sent_is_still_said_when_the_answer_is_not_shown(
     assert question["ai_answer"] is None  # a blocked answer is not kept as the AI answer
 
     # The chat stops sending once the day's requests are used up.
+    assistant.reviewer.by_question = {}
     monkeypatch.setattr(request_tools, "REQUESTS_PER_DAY", 1)
     assistant.chat.script = [
         _wants("send_request", kind="workout_change", description="More core work please"),

@@ -605,7 +605,8 @@ Implemented as follows. The product is coach-led, so the system recommends and t
 |---|---|---|---|
 | 1.0 | 2026-09-04 | Fitness Assistant Team | Initial draft |
 | 1.1 | 2026-11-15 | Fitness Assistant Team | Workout and display preferences (4.1.7–4.1.8); implemented calorie values and coach adjustment (5.4); weekly review rules (7.5.1); Q-4 resolved; implementation status (14) |
-| 1.2 | 2026-12-28 | Fitness Assistant Team | Dropped: the open parts of FR-3.2 (rest periods; time or distance for cardio), FR-3.8, FR-3.9, edit history under FR-3.10 and FR-4.12, the open part of FR-5.2 (logging sets, reps and weights), FR-5.8, FR-5.9 and per-meal reasons in the diet view (FR-8.3). The Indian food database (section 6) is built next, then account and security. Recorded in section 14 |
+| 1.2 | 2026-12-28 | Fitness Assistant Team | Dropped: the open parts of FR-3.2 (rest periods; time or distance for cardio), FR-3.8, FR-3.9, edit history under FR-3.10 and FR-4.12, the open part of FR-5.2 (logging sets, reps and weights), FR-5.8, FR-5.9 and per-meal reasons in the diet view (FR-8.3). NeMo Guardrails for the chat were built on 28 and 29 December; next are the Indian food database (section 6), then account and security. Recorded in section 14 |
+| 1.3 | 2026-12-29 | Fitness Assistant Team | Added: phone calls to the coach by a voice agent (Sarvam Voice Agents) about an injury, a question about a dangerous practice or a possible emergency, with the coach's confirmed reply passed on to the customer; "safety concern" requests for the last two. Setup and rules: AI_SETUP.md, section 14 |
 
 ---
 

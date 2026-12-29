@@ -128,13 +128,18 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 - **Health metrics and measurements:** a customer can ask for their health metrics (BMI, calorie and macro targets, body fat and the other calculators) and can have a measurement logged ("log my weight, 84 kg"). Units are converted in code, and a number far from the last one is read back before it is saved.
 - **Requests from the chat:** a customer can ask the assistant to send their coach a question, a workout change, a diet change or a meal change, and to say what became of earlier requests. A coach can list their customers' requests and have the assistant send their answer or decline one. Answers are always named: **AI answer** (the assistant's) and **Coach answer** (the coach's).
 - **Injury alerts:** when a customer says they are hurt, their coach is alerted without being asked. The alert is an injury request on the coach's Requests page, shown as **AI answered** with the assistant's answer, and stays open for the coach's own response. Prism reads each message as a backstop, so the alert does not depend on the model alone.
+- **Safety concerns:** a question about a dangerous practice, and a message that may describe an emergency, each raise a **safety concern** request with the coach, with what the customer was told beside it. An emergency never quotes the customer's words.
+- **Phone calls to the coach:** for an injury, a dangerous-practice question or a possible emergency, a **Sarvam Voice Agents** agent phones the coach (if they gave a number and agreed to calls, between 05:00 and 22:00 India time), says what happened and what the assistant answered, and asks for a reply. The reply is read back and sent only after the coach says yes; it then shows as **Coach answer · by phone** and closes the request. Off until the Sarvam workspace is set up: [AI_SETUP.md](AI_SETUP.md), section 14.
 - **Traced end to end:** each message is one LangSmith trace, `chat_turn`, with the agent's steps and both Prism checks inside it.
-- **Medical documents:** a customer attaches a medical report, a scan report or a prescription (PDF, PNG or JPG) in the chat or on the profile. **Sarvam Document AI** reads it and Sarvam's model analyses it; only the analysis is kept, as the customer's medical history. The customer can ask about it over several messages, their coach sees it, and it is used when plans are drafted. Body areas a document says to protect are left out of workout plans by code, not left to the model. The customer can delete a document at any time. See [AI_SETUP.md](AI_SETUP.md), section 13, and the samples in [test_documents](test_documents/README.md).
+- **Medical documents:** a customer attaches a medical report, a scan report or a prescription (PDF, PNG or JPG) in the chat or on the profile. **Sarvam Document AI** reads it and Sarvam's model analyses it; only the analysis is kept, as the customer's medical history. The customer can ask about it over several messages, their coach sees it, and it is used when plans are drafted. Body areas a document says to protect are left out of workout plans by code, not left to the model. The customer can delete a document at any time. See [AI_SETUP.md](AI_SETUP.md), section 13, and the samples in [testdata_medical_documents](testdata_medical_documents/README.md).
 - **Translation:** any answer can be translated with **Sarvam Translate** into any supported language except the one it is already in.
 - **Voice input:** the microphone records until the user stops speaking (30 seconds at most); **Sarvam Saaras** turns it into text in the message box and tells which language was spoken, and the answer comes in that language. Filler words ("um", a leading "So,") are taken out. The recording is not stored.
 - **Read aloud:** **Sarvam Bulbul** reads an answer in the language it is shown in (its own, or the one it was translated into), in short parts so the sound starts within a few seconds. Available in 11 of the languages. The voice is that of Drona, an elderly teacher: deep, steady and unhurried.
 - **Today and tomorrow:** the assistant knows the user's date, so "what is my workout tomorrow?" is answered for that one day, and a day without a session is a rest day.
 - **Drona:** the assistant is shown as an Indian sage beside each answer.
+- **Regenerate:** the latest answer can be written again, in place. An answer that sent or recorded something is not.
+- **Health conditions:** asked what to take care of with a condition, the assistant gives the general precautions for training and eating from the coach-approved handbooks. It never names a medicine, a tablet or a dose.
+- **Guardrails:** **NVIDIA NeMo Guardrails** runs a policy of rails around the assistant. On the message: prompt injection, questions about dangerous practices (steroids, fat burners, purging) and off-topic messages get a fixed reply. On the answer: leaks, medicines brought up, calories under the safety floor, Sarvam Prism's safety questions, and facts that nothing the assistant looked up contains. An answer that fails is written again once, then replaced by a short note. Phone, Aadhaar, PAN and card numbers and email addresses are masked before a message is stored.
 
 ---
 
@@ -146,7 +151,7 @@ Customers and coaches can ask questions on the **Chat Assistant** page. See [AI_
 | Backend | Python 3.11, FastAPI, Pydantic v2 |
 | Database | PostgreSQL 17 (Supabase free tier), SQLAlchemy 2 async, Alembic |
 | Auth | PyJWT + bcrypt |
-| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation), Sarvam Document AI (medical documents), Sarvam Translate (chat answers), Sarvam Saaras (voice input), Sarvam Bulbul (read aloud) |
+| AI layer | LangChain, LangGraph, LLM gateway (Sarvam, Groq, Gemini, OpenRouter), Google embeddings, Pinecone, LangSmith, MLflow, RAGAS, Sarvam Prism (chat safety check and evaluation), NVIDIA NeMo Guardrails (chat guardrails), Sarvam Document AI (medical documents), Sarvam Translate (chat answers), Sarvam Saaras (voice input), Sarvam Bulbul (read aloud) |
 | Package manager | `uv` (backend), `npm` (frontend) |
 
 ---
@@ -197,13 +202,14 @@ customers 1 ─── N workout_diet_plans, body_measurements, progress_logs,
 |---|---|
 | `users` | email, password_hash, first_name, last_name, role, unit_system (metric/imperial), disclaimer_accepted_at |
 | `auth_sessions` | One row per signed-in device: current/previous refresh token id, remember (keep me signed in), expires_at, revoked_at, `user_id` |
-| `coaches` | specialization, years_experience, bio |
+| `coaches` | specialization, years_experience, bio, phone_number and calls_agreed_at (for phone calls about customers; both empty until the coach chooses) |
 | `customers` | share_code, date_of_birth, gender, country, height, weight, waist, neck, hip, activity_level, primary_goal, diet_type, budget_level, stress_level, training_experience, training_location, training_days_per_week, dietary_preferences (JSONB), medical_conditions (JSONB), injuries (JSONB: body_part, severity, recovery_status, date_of_injury, notes), profile_updated_at, calorie_adjustment (kcal/day from weekly reviews), `coach_id` |
 | `workout_diet_plans` | plan_type, title, content (JSONB), approved_at, status (draft/sent/discarded), sent_at, generator (rules/ai), generation_meta (JSONB: model, prompt version, handbook sources, trace ID), `customer_id`, `coach_id` (cleared if the coach deletes their account) |
 | `body_measurements` | recorded_at, weight, height, waist, neck, hip — one row per weigh-in or measurement |
 | `medical_documents` | file_name, file_type, size, pages, source (profile/chat), analysis (JSONB: summary, findings, conditions, medicines, advice, precautions). The medical history; the file itself is not stored |
 | `progress_logs` | One row per customer per day: workout (JSONB), meals (JSONB), mood, energy, soreness, sleep_hours, notes |
-| `customer_requests` | request_type (meal/workout/diet/injury/query), status, description, requested/approved meals (JSONB), coach_note (the coach answer), ai_answer (the chat assistant's answer) |
+| `customer_requests` | request_type (meal/workout/diet/injury/query/safety), status, description, requested/approved meals (JSONB), coach_note (the coach answer), answered_by_phone, ai_answer (the chat assistant's answer) |
+| `coach_calls` | One row per phone call to a coach about a request, or the reason it was not placed: reason, status, outcome, note, duration. Not what was said |
 | `notifications` | message, kind (general/health/health_urgent), read_at, optional `request_id` and `customer_id` |
 | `guardrail_events` | Safety audit log: source, rule, action (blocked/adjusted/warned), detail, `customer_id`, optional `plan_id` |
 | `weekly_reviews` | period_start/end, stats (JSONB), summary, recommended_adjustment, status (open/applied/dismissed/superseded/none) |
@@ -248,6 +254,7 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | DELETE | `/medical-documents/{id}` | Customer — delete a document from the medical history |
 | POST | `/chat/messages/{id}/translate` | Translate an answer into another language |
 | POST | `/chat/messages/{id}/speech` | One part of an answer read aloud (MP3) |
+| POST | `/chat/messages/{id}/regenerate` | The latest answer written again in place (streamed) |
 | POST | `/chat/transcribe` | A voice recording (the request body) turned into text, with the language spoken |
 | GET | `/progress` | Customer — daily check-ins |
 | PUT | `/progress/{date}` | Customer — save a day's check-in |
@@ -256,6 +263,7 @@ All routes are prefixed with `/api/v1`. Interactive docs at http://localhost:800
 | GET, POST | `/requests` | Coach or customer — list / customer raises a request |
 | POST | `/requests/meal` | Customer — meal swap request |
 | POST | `/requests/{id}/approve-meal`, `/resolve`, `/reject` | Coach |
+| POST | `/coach-calls/result` | Sarvam Voice Agents — the result of a phone call to a coach. Accepted only with that call's secret |
 | GET | `/notifications` | Authenticated |
 | POST | `/notifications/{id}/read`, `/notifications/read-all` | Authenticated |
 | GET | `/health`, `/ready` | Public |
@@ -353,4 +361,3 @@ Phases 1–3 of the HLD are partly delivered (see [BRD section 14](docs/BUSINESS
 
 - Indian food database and regional cuisine support (BRD section 6)
 - Password reset by email and the other account and security work
-- NeMo Guardrails and AI-driven health alerts

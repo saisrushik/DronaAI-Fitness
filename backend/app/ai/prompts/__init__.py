@@ -33,6 +33,11 @@ def _chat_text(role: str, version: str) -> str:
     return (Path(__file__).parent / f"chat_{role}_{version}.md").read_text(encoding="utf-8").strip()
 
 
+def chat_instructions(role: str) -> str:
+    """The chat assistant's instructions as they are written, before anything is filled in."""
+    return _chat_text(role, params.chat.prompt_versions[role])
+
+
 def chat_system(role: str, **values: object) -> str:
     """The chat assistant's instructions for a customer or a coach."""
     return _chat_text(role, params.chat.prompt_versions[role]).format(**values)

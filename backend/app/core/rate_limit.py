@@ -21,3 +21,5 @@ DOCUMENT_LIMIT = "6/minute"
 TRANSLATE_LIMIT = "30/minute"
 # A recording turned into text, or one part of an answer read aloud: one call to Sarvam.
 SPEECH_LIMIT = "40/minute"
+# The result of a phone call to a coach, posted by Sarvam's servers when the call is over.
+CALL_RESULT_LIMIT = "60/minute"

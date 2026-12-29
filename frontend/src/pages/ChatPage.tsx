@@ -66,7 +66,15 @@ export default function ChatPage() {
         <p className="grid flex-1 place-items-center text-sm text-slate-500">Loading messages…</p>
       );
     }
-    if (!empty) return <MessageList messages={chat.messages} answer={chat.answer} />;
+    if (!empty) {
+      return (
+        <MessageList
+          messages={chat.messages}
+          answer={chat.answer}
+          onRegenerate={() => void chat.regenerate()}
+        />
+      );
+    }
     // When the assistant is not available there is nothing to suggest.
     if (chat.notice) return <div className="flex-1" />;
     return <EmptyState firstName={user.first_name} role={user.role} onPick={chat.send} />;

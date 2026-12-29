@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.db.models import Coach, Customer, CustomerRequest, Notification, User, WorkoutDietPlan
 from app.services.plan_generator import find_meal, meal_diff
@@ -21,19 +21,25 @@ LABELS = {
     "diet": "diet change request",
     "injury": "injury report",
     "query": "question",
+    "safety": "safety concern",
 }
+# Requests about a customer's health or safety. The coach is told with a health alert, and
+# they need an answer: they cannot be declined.
+NEED_AN_ANSWER = ("query", "injury", "safety")
 CREATED = {
     "meal": "sent a meal request",
     "workout": "requested a workout change",
     "diet": "requested a diet change",
     "injury": "reported an injury",
     "query": "asked a question",
+    "safety": "raised a safety concern",
 }
 RESOLVED = {"approved": "approved", "rejected": "declined", "resolved": "responded to"}
 
 LOADS = (
     joinedload(CustomerRequest.customer).joinedload(Customer.user),
     joinedload(CustomerRequest.plan),
+    selectinload(CustomerRequest.calls),
 )
 
 
@@ -122,29 +128,33 @@ async def raise_request(
     customer: Customer,
     request: CustomerRequest,
     coach_notice: str | None = None,
+    customer_notice: str | None = None,
+    urgent: bool = False,
 ) -> None:
     """Saves the request and notifies the coach and the customer. The caller commits.
 
-    `coach_notice` replaces the usual one-line notification to the coach.
+    `coach_notice` and `customer_notice` replace the usual one-line notifications.
+    `urgent` marks the coach's notification as one to act on at once.
     """
     db.add(request)
     await db.flush()
 
     coach_user_id = await db.scalar(select(Coach.user_id).where(Coach.id == customer.coach_id))
     notice = coach_notice or f"{user.full_name} {CREATED[request.request_type]}"
+    about_health = request.request_type in ("injury", "safety")
     db.add_all(
         [
             Notification(
                 user_id=coach_user_id,
                 request_id=request.id,
                 customer_id=customer.id,
-                kind="health" if request.request_type == "injury" else "general",
+                kind="health_urgent" if urgent else "health" if about_health else "general",
                 message=notice[:MAX_NOTICE],
             ),
             Notification(
                 user_id=user.id,
                 request_id=request.id,
-                message=f"Your {LABELS[request.request_type]} was sent to your coach",
+                message=customer_notice or f"Your {LABELS[request.request_type]} was sent to your coach",
             ),
         ]
     )
@@ -210,17 +220,21 @@ def close_request(
     )
 
 
-def answer_request(db: AsyncSession, request: CustomerRequest, coach_user: User, note: str) -> None:
-    """The coach's own answer to a workout change, a diet change, an injury report or a
-    question."""
+def answer_request(
+    db: AsyncSession, request: CustomerRequest, coach_user: User, note: str, by_phone: bool = False
+) -> None:
+    """The coach's own answer to a workout change, a diet change, an injury report, a
+    safety concern or a question. `by_phone`: the coach gave it to the voice agent on a
+    call, and it was written down from what they said."""
     if request.request_type == "meal":
         raise RequestError("Meal requests need nutrition values to be approved")
     if not note.strip():
         raise RequestError("Add a response for your customer")
     close_request(db, request, coach_user, "resolved", note)
+    request.answered_by_phone = by_phone
 
 
 def decline_request(db: AsyncSession, request: CustomerRequest, coach_user: User, note: str) -> None:
-    if request.request_type in ("query", "injury"):
-        raise RequestError("Queries and injury reports need a response, not a decline")
+    if request.request_type in NEED_AN_ANSWER:
+        raise RequestError("Questions, injury reports and safety concerns need a response, not a decline")
     close_request(db, request, coach_user, "rejected", note)

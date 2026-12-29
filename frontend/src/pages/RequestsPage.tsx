@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { Link, useSearchParams } from "react-router-dom";
 import DietRequestReview from "../components/DietRequestReview";
 import Modal from "../components/Modal";
+import RequestCallLine from "../components/RequestCallLine";
 import { useAuth } from "../context/AuthContext";
 import { useNotifications } from "../context/NotificationsContext";
 import { api } from "../lib/api";
@@ -13,13 +14,15 @@ import {
   formatTime,
   hasAiAnswer,
   isChangeRequest,
+  isRaisedByApp,
   statusBadge,
   type CustomerRequest,
   type RequestType,
 } from "../lib/requests";
 
 type Sort = "newest" | "oldest";
-type CreatableType = Exclude<RequestType, "meal">;
+// A meal request is raised from the diet plan, and a safety concern by the app itself.
+type CreatableType = Exclude<RequestType, "meal" | "safety">;
 
 const CREATABLE: { value: CreatableType; label: string; hint: string }[] = [
   { value: "workout", label: "Workout change", hint: "e.g. Swap barbell squats for something knee-friendly" },
@@ -37,7 +40,9 @@ function summary(request: CustomerRequest): string {
 
 function Badge({ className, children }: { className: string; children: string }) {
   return (
-    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${className}`}>
+    <span
+      className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${className}`}
+    >
       {children}
     </span>
   );
@@ -307,12 +312,18 @@ function RequestDetail({
       )}
 
       {!pending && (
-        <AnswerBlock title="Coach answer" at={request.resolved_at}>
+        <AnswerBlock
+          title={request.answered_by_phone ? "Coach answer · by phone" : "Coach answer"}
+          at={request.resolved_at}
+        >
           <p className="mt-1 whitespace-pre-line text-slate-800">
             {request.coach_note || <span className="text-slate-500">No note added.</span>}
           </p>
         </AnswerBlock>
       )}
+
+      {/* The server tells only the coach about the phone call. */}
+      {isCoach && request.call && <RequestCallLine call={request.call} />}
 
       {pending && !isCoach && (
         <p className="rounded-xl bg-amber-50 px-3 py-2 text-amber-800">
@@ -407,11 +418,13 @@ export default function RequestsPage() {
   };
 
   const selectedRequest = requests.find((r) => r.id === selected);
+  // The customer did not send a request the app raised, so it is not called theirs.
+  const raisedByApp = selectedRequest ? isRaisedByApp(selectedRequest.request_type) : false;
   const marked = highlight ?? recent;
 
   const columns = isCoach
-    ? "md:grid-cols-[7rem_minmax(0,10rem)_6rem_minmax(0,1fr)_6.5rem_2rem]"
-    : "md:grid-cols-[7rem_6rem_minmax(0,1fr)_6.5rem_2rem]";
+    ? "md:grid-cols-[7rem_minmax(0,10rem)_7.5rem_minmax(0,1fr)_6.5rem_2rem]"
+    : "md:grid-cols-[7rem_7.5rem_minmax(0,1fr)_6.5rem_2rem]";
 
   if (loading) return <p className="py-20 text-center text-slate-500">Loading requests…</p>;
 
@@ -422,7 +435,7 @@ export default function RequestsPage() {
           <h1 className="text-2xl font-bold sm:text-3xl">Requests</h1>
           <p className="mt-1 text-slate-600">
             {isCoach
-              ? "Meal, diet and workout changes, injuries and questions from your customers."
+              ? "Meal, diet and workout changes, injuries, questions and safety concerns from your customers."
               : "Everything you've asked your coach, and their responses."}
             {pendingCount > 0 && (
               <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
@@ -591,15 +604,21 @@ export default function RequestsPage() {
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge className={TYPE_STYLES[selectedRequest.request_type]}>
-                  {`${REQUEST_TYPE_LABELS[selectedRequest.request_type]} request`}
+                  {raisedByApp
+                    ? REQUEST_TYPE_LABELS[selectedRequest.request_type]
+                    : `${REQUEST_TYPE_LABELS[selectedRequest.request_type]} request`}
                 </Badge>
                 <StatusBadge request={selectedRequest} />
               </div>
               <h2 className="mt-2 text-lg font-semibold text-slate-900">
-                {isCoach ? selectedRequest.customer_name : "Your request"}
+                {isCoach
+                  ? selectedRequest.customer_name
+                  : raisedByApp
+                    ? "Sent to your coach by the app"
+                    : "Your request"}
               </h2>
               <p className="text-xs text-slate-500">
-                Submitted {formatDateTime(selectedRequest.created_at)}
+                {raisedByApp ? "Raised" : "Submitted"} {formatDateTime(selectedRequest.created_at)}
               </p>
             </>
           }

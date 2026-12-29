@@ -37,6 +37,10 @@ services:
       # --- AI layer (see AI_SETUP.md, section 3.3) ---
       # Every plan is drafted by the AI layer. Model names and other model parameters are in
       # backend/params.yaml, not here.
+      # NeMo Guardrails reports how it is used to NVIDIA unless told not to. The app also
+      # sets this itself before NeMo is loaded (app/ai/guardrails/engine.py).
+      - key: NEMO_GUARDRAILS_NO_USAGE_STATS
+        value: "1"
       - key: AI_ENABLED
         value: "true"
       - key: KB_REQUIRE_APPROVED
@@ -64,4 +68,22 @@ services:
       - key: LANGSMITH_PROJECT
         sync: false
       - key: LANGSMITH_ENDPOINT
+        sync: false
+      # Phone calls to the coach (AI_SETUP.md, section 14). Calls stay off until all are set.
+      - key: SARVAM_VOICE_API_KEY
+        sync: false
+      - key: SARVAM_VOICE_ORG_ID
+        sync: false
+      - key: SARVAM_VOICE_WORKSPACE_ID
+        sync: false
+      - key: SARVAM_VOICE_AGENT_ID
+        sync: false
+      - key: SARVAM_VOICE_AGENT_VERSION
+        sync: false
+      - key: SARVAM_VOICE_CONNECTION_ID
+        sync: false
+      - key: SARVAM_VOICE_AGENT_NUMBER
+        sync: false
+      # The public address of this API, for example https://fitness-assistant-api.onrender.com
+      - key: PUBLIC_API_URL
         sync: false

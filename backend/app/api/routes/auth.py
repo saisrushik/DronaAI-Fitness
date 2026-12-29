@@ -352,12 +352,23 @@ async def update_coach_profile(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
-    if current_user.coach is None:
+    coach = current_user.coach
+    if coach is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Coach account required")
 
-    for field, value in payload.model_dump().items():
-        setattr(current_user.coach, field, value)
-    current_user.coach.profile_completed = True
+    given = payload.model_dump(exclude_unset=True)
+    for field in ("specialization", "years_experience", "bio", "phone_number"):
+        if field in given:
+            setattr(coach, field, given[field])
+    # Agreeing to be phoned needs a number, and taking the number away ends the agreement.
+    # A page that does not know about calls sends neither field: what the coach chose stays.
+    if "call_me" in given or "phone_number" in given:
+        agreed_before = coach.calls_agreed_at is not None and bool(coach.phone_number)
+        wants_calls = given.get("call_me", agreed_before)
+        if wants_calls and not coach.phone_number:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Add your phone number to be called")
+        coach.calls_agreed_at = (coach.calls_agreed_at or datetime.now(timezone.utc)) if wants_calls else None
+    coach.profile_completed = True
 
     await db.commit()
     return _to_me(await _reload(db, current_user.id))

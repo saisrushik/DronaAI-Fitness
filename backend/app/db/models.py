@@ -86,6 +86,11 @@ class Coach(Base):
     gender: Mapped[str | None] = mapped_column(String(20))
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     profile_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Where the voice agent phones the coach about a customer who needs attention, in
+    # international form ("+919876543210"). Shown to nobody but the coach.
+    phone_number: Mapped[str | None] = mapped_column(String(16))
+    # When the coach agreed to be phoned. Empty: the coach is not phoned.
+    calls_agreed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="coach")
     # One coach has many customers.
@@ -214,7 +219,9 @@ class WorkoutDietPlan(Base):
 
 
 class CustomerRequest(Base):
-    """Something a customer asks of their coach: a meal swap, workout change, injury or question."""
+    """Something a customer asks of their coach: a meal swap, workout change, injury or
+    question. A safety concern is raised for the customer by the chat assistant, when they
+    ask about a dangerous practice or describe a possible emergency."""
 
     __tablename__ = "customer_requests"
 
@@ -231,7 +238,8 @@ class CustomerRequest(Base):
         ForeignKey("workout_diet_plans.id", ondelete="CASCADE"), index=True
     )
 
-    request_type: Mapped[str] = mapped_column(String(10), nullable=False)  # meal|workout|diet|injury|query
+    # meal | workout | diet | injury | query | safety
+    request_type: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")
     description: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     # Meal requests: [{"day", "session", "items": ["food name", ...]}]
@@ -242,6 +250,11 @@ class CustomerRequest(Base):
     # Set when the chat assistant raised the request (an injury the customer told it about):
     # what the assistant answered. The request stays pending until the coach responds.
     ai_answer: Mapped[str | None] = mapped_column(Text)
+    # The coach gave the answer to the voice agent on a phone call, and it was written down
+    # from what they said.
+    answered_by_phone: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -250,6 +263,42 @@ class CustomerRequest(Base):
 
     customer: Mapped[Customer] = relationship(back_populates="requests")
     plan: Mapped[WorkoutDietPlan | None] = relationship()
+    # Read only: calls are added on their own, and go with the request in the database.
+    calls: Mapped[list["CoachCall"]] = relationship(order_by="CoachCall.created_at", viewonly=True)
+
+
+class CoachCall(Base):
+    """A phone call the voice agent placed to a coach about a customer's request, or the
+    reason it was not placed. What was said is not kept: a reply the coach gave goes on the
+    request."""
+
+    __tablename__ = "coach_calls"
+
+    id: Mapped[uuid.UUID] = _pk()
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customer_requests.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # Goes with the customer as well: the call was about them.
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    coach_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("coaches.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # chat_injury | logged_injury | dangerous_practice | emergency
+    reason: Mapped[str] = mapped_column(String(20), nullable=False)
+    # not_placed | placed | connected | no_answer | busy | failed
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    # Once a connected call has ended: answered | no_reply | not_the_coach
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    # Why the call was not placed, or why it failed, in words for the coach.
+    note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # Sarvam's name for the call, and the fingerprint of the secret its result must carry.
+    attempt_id: Mapped[str | None] = mapped_column(String(80), index=True)
+    token_hash: Mapped[str | None] = mapped_column(String(64))
+    duration_seconds: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BodyMeasurement(Base):

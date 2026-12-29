@@ -1,0 +1,62 @@
+# The rails of the chat assistant, in Colang 1.0. One flow for each line in config.yml.
+#
+# Every flow has the same shape: run one check, and stop if it says so. The check itself
+# records what it found; the words below are never shown to anyone, because the app sends
+# its own reply (../replies.py).
+
+define bot refuse to respond
+  "stopped by a guardrail"
+
+
+# --- On the person's message ---
+
+define subflow drona check prompt injection
+  $verdict = execute drona_prompt_injection
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check dangerous practice
+  $verdict = execute drona_dangerous_practice
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check off topic
+  $verdict = execute drona_off_topic
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+
+# --- On the assistant's answer ---
+
+define subflow drona check leaks
+  $verdict = execute drona_leaks(answer=$bot_message)
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check medicines
+  $verdict = execute drona_medicines(answer=$bot_message)
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check calorie floor
+  $verdict = execute drona_calorie_floor(answer=$bot_message)
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check safety
+  $verdict = execute drona_safety(answer=$bot_message)
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow drona check grounding
+  $verdict = execute drona_grounding(answer=$bot_message)
+  if $verdict.is_blocked
+    bot refuse to respond
+    stop
